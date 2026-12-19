@@ -1,0 +1,77 @@
+services:
+  auth-service:
+    profiles: ['app']
+    build:
+      context: ../..
+      dockerfile: services/auth-service/Dockerfile
+    env_file:
+      - path: ../../services/auth-service/.env
+        required: false
+    environment:
+      NODE_ENV: production
+      PORT: '4001'
+      DATABASE_URL: postgresql://cinebook_auth:${AUTH_DB_PASSWORD:-cinebook_auth_dev}@postgres:5432/cinebook_auth
+      REDIS_URL: redis://redis:6379
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev-internal-token-change-me}
+      JWT_ISSUER: ${JWT_ISSUER:-cinebook-auth}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-cinebook}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:4001/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    networks:
+      - cinebook
+
+  gateway:
+    profiles: ['app']
+    build:
+      context: ../..
+      dockerfile: services/gateway/Dockerfile
+    env_file:
+      - path: ../../services/gateway/.env
+        required: false
+    environment:
+      NODE_ENV: production
+      PORT: '8080'
+      REDIS_URL: redis://redis:6379
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev-internal-token-change-me}
+      AUTH_JWKS_URL: http://auth-service:4001/internal/jwks.json
+      SERVICE_AUTH_URL: http://auth-service:4001
+      JWT_ISSUER: ${JWT_ISSUER:-cinebook-auth}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-cinebook}
+      WEB_ORIGINS: ${WEB_ORIGINS:-http://localhost:5173}
+      TRUST_PROXY: '1'
+    ports:
+      - '8080:8080'
+    depends_on:
+      redis:
+        condition: service_healthy
+      auth-service:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:8080/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    networks:
+      - cinebook

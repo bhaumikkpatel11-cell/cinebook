@@ -1,0 +1,58 @@
+{
+  "name": "@cinebook/auth-service",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./app": {
+      "types": "./dist/app.d.ts",
+      "import": "./dist/app.js"
+    },
+    "./jwt": {
+      "types": "./dist/lib/jwt.d.ts",
+      "import": "./dist/lib/jwt.js"
+    },
+    "./service": {
+      "types": "./dist/services/auth.service.d.ts",
+      "import": "./dist/services/auth.service.js"
+    }
+  },
+  "files": [
+    "dist",
+    "migrations"
+  ],
+  "scripts": {
+    "dev": "tsx watch --env-file-if-exists=.env src/main.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/main.js",
+    "lint": "eslint src tests",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "migrate": "tsx --env-file-if-exists=.env src/scripts/migrate.ts",
+    "keys:generate": "tsx src/scripts/generate-keys.ts"
+  },
+  "dependencies": {
+    "@cinebook/config": "workspace:*",
+    "@cinebook/contracts": "workspace:*",
+    "@cinebook/db": "workspace:*",
+    "@cinebook/http": "workspace:*",
+    "@cinebook/logger": "workspace:*",
+    "@cinebook/redis": "workspace:*",
+    "argon2": "^0.41.1",
+    "express": "^5.1.0",
+    "jose": "^5.9.6",
+    "uuidv7": "^1.0.2",
+    "zod": "^3.24.4"
+  },
+  "devDependencies": {
+    "@cinebook/testing": "workspace:*",
+    "@types/express": "^5.0.1",
+    "@types/node": "^24",
+    "@types/supertest": "^6.0.3",
+    "supertest": "^7.1.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.2"
+  }
+}
