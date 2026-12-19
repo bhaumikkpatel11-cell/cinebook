@@ -69,6 +69,16 @@ pnpm format        # format files with Prettier
 pnpm format:check  # verify formatting (runs in CI)
 ```
 
+## Windows
+
+- Run `.sh` scripts (such as `./scripts/dev.sh` and `./scripts/wait-for-healthy.sh`) from **Git Bash** or **WSL2** rather than PowerShell or `cmd.exe`.
+- Make sure **Docker Desktop** is running with the **WSL2 engine** enabled before running Compose commands or `pnpm test:integration`.
+- Configure Git to preserve LF line endings so mounted shell scripts work inside Linux containers:
+
+  ```bash
+  git config core.autocrlf false
+  ```
+
 ## Troubleshooting
 
 ### Port already in use (`5432` or `6379`)

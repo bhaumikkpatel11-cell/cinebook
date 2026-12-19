@@ -27,7 +27,7 @@
   },
   "devDependencies": {
     "@cinebook/testing": "workspace:*",
-    "@types/node": "^22.15.0",
+    "@types/node": "^24",
     "typescript": "^5.8.3",
     "vitest": "^3.1.2"
   }
