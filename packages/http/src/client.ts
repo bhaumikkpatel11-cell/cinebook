@@ -1,0 +1,141 @@
+import { getRequestId } from '@cinebook/logger';
+import { AppError } from './errors.js';
+
+export interface HttpClientOptions {
+  baseUrl: string;
+  timeoutMs?: number;
+  internalToken?: string;
+  maxRetries?: number;
+  baseDelayMs?: number;
+}
+
+export interface RequestOptions {
+  headers?: Record<string, string>;
+  body?: unknown;
+  timeoutMs?: number;
+}
+
+interface ParsedErrorBody {
+  error?: {
+    code?: string;
+    message?: string;
+    details?: unknown;
+  };
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function computeBackoff(baseDelayMs: number, attempt: number): number {
+  const exp = baseDelayMs * 2 ** attempt;
+  const jitter = Math.random() * baseDelayMs;
+  return exp + jitter;
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 502 || status === 503 || status === 504;
+}
+
+export function httpClient(options: HttpClientOptions) {
+  const { baseUrl, timeoutMs = 3000, internalToken, maxRetries = 3, baseDelayMs = 50 } = options;
+  const normalizedBase = baseUrl.replace(/\/+$/, '');
+
+  async function request<T = unknown>(
+    method: string,
+    path: string,
+    reqOptions: RequestOptions = {},
+  ): Promise<T> {
+    const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+    const url = `${normalizedBase}${normalizedPath}`;
+    const upperMethod = method.toUpperCase();
+    const retriesAllowed = upperMethod === 'GET' ? maxRetries : 0;
+
+    const headers: Record<string, string> = {
+      accept: 'application/json',
+      ...reqOptions.headers,
+    };
+
+    const requestId = getRequestId();
+    if (requestId && !headers['x-request-id']) {
+      headers['x-request-id'] = requestId;
+    }
+    if (internalToken && !headers['x-internal-token']) {
+      headers['x-internal-token'] = internalToken;
+    }
+
+    let bodyString: string | undefined;
+    if (reqOptions.body !== undefined) {
+      headers['content-type'] = headers['content-type'] ?? 'application/json';
+      bodyString = JSON.stringify(reqOptions.body);
+    }
+
+    for (let attempt = 0; attempt <= retriesAllowed; attempt++) {
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          method: upperMethod,
+          headers,
+          body: bodyString,
+          signal: AbortSignal.timeout(reqOptions.timeoutMs ?? timeoutMs),
+        });
+      } catch (err) {
+        if (attempt < retriesAllowed) {
+          await sleep(computeBackoff(baseDelayMs, attempt));
+          continue;
+        }
+        throw new AppError(
+          503,
+          'UPSTREAM_UNAVAILABLE',
+          err instanceof Error ? err.message : 'Upstream request failed',
+        );
+      }
+
+      if (response.ok) {
+        if (response.status === 204) {
+          return undefined as T;
+        }
+        const contentType = response.headers.get('content-type') ?? '';
+        if (contentType.includes('application/json')) {
+          return (await response.json()) as T;
+        }
+        return (await response.text()) as T;
+      }
+
+      if (isRetryableStatus(response.status) && attempt < retriesAllowed) {
+        await sleep(computeBackoff(baseDelayMs, attempt));
+        continue;
+      }
+
+      let parsed: ParsedErrorBody | undefined;
+      try {
+        parsed = (await response.json()) as ParsedErrorBody;
+      } catch {
+        parsed = undefined;
+      }
+
+      throw new AppError(
+        response.status,
+        parsed?.error?.code ?? 'UPSTREAM_ERROR',
+        parsed?.error?.message ?? `Upstream request failed with status ${response.status}`,
+        parsed?.error?.details,
+      );
+    }
+
+    throw new AppError(503, 'UPSTREAM_UNAVAILABLE', 'Upstream request exhausted retries');
+  }
+
+  return {
+    request,
+    get: <T = unknown>(path: string, reqOptions?: Omit<RequestOptions, 'body'>) =>
+      request<T>('GET', path, reqOptions),
+    post: <T = unknown>(path: string, body?: unknown, reqOptions?: Omit<RequestOptions, 'body'>) =>
+      request<T>('POST', path, { ...reqOptions, body }),
+    put: <T = unknown>(path: string, body?: unknown, reqOptions?: Omit<RequestOptions, 'body'>) =>
+      request<T>('PUT', path, { ...reqOptions, body }),
+    patch: <T = unknown>(path: string, body?: unknown, reqOptions?: Omit<RequestOptions, 'body'>) =>
+      request<T>('PATCH', path, { ...reqOptions, body }),
+    delete: <T = unknown>(path: string, reqOptions?: RequestOptions) =>
+      request<T>('DELETE', path, reqOptions),
+  };
+}

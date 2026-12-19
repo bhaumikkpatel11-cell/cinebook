@@ -1,0 +1,10 @@
+node_modules
+dist
+coverage
+.turbo
+pnpm-lock.yaml
+docs/spec
+docs/phases
+docs/design
+reports
+*.log

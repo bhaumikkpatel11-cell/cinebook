@@ -1,0 +1,10 @@
+node_modules
+dist
+coverage
+.env
+.env.*
+!.env.example
+*.log
+.turbo
+playwright-report
+load-tests/results/*.json
