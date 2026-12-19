@@ -1,0 +1,71 @@
+@import 'tailwindcss';
+
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  --cb-bg: #0b0c0e;
+  --cb-surface: #15171a;
+  --cb-surface-2: #1e2125;
+  --cb-line: rgba(255, 255, 255, 0.09);
+  --cb-line-strong: rgba(255, 255, 255, 0.18);
+  --cb-text: #f2f3f5;
+  --cb-muted: #a1a7ae;
+  --cb-dot: rgba(255, 255, 255, 0.06);
+  --cb-green: #3ddc84;
+  --cb-green-ink: #04170b;
+  --cb-cyan: #5ee6f2;
+  --cb-amber: #f5b940;
+  --cb-red: #ff7a6b;
+  --cb-btn: #f2f3f5;
+  --cb-btn-ink: #0b0c0e;
+  --cb-poster-plate: rgba(11, 12, 14, 0.82);
+  --cb-cyan-glow: 0 0 18px rgba(94, 230, 242, 0.25);
+  --cb-green-glow: 0 0 16px rgba(61, 220, 132, 0.45);
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --cb-bg: #f3f3f1;
+  --cb-surface: #ffffff;
+  --cb-surface-2: #e9e9e6;
+  --cb-line: rgba(0, 0, 0, 0.09);
+  --cb-line-strong: rgba(0, 0, 0, 0.2);
+  --cb-text: #141416;
+  --cb-muted: #585d65;
+  --cb-dot: rgba(0, 0, 0, 0.07);
+  --cb-green: #137a3f;
+  --cb-green-ink: #ffffff;
+  --cb-cyan: #0a7f8d;
+  --cb-amber: #c98a1e;
+  --cb-red: #c2412d;
+  --cb-btn: #141416;
+  --cb-btn-ink: #ffffff;
+  --cb-poster-plate: rgba(255, 255, 255, 0.86);
+  --cb-cyan-glow: 0 0 12px rgba(10, 127, 141, 0.14);
+  --cb-green-glow: 0 0 10px rgba(19, 122, 63, 0.28);
+}
+
+@theme inline {
+  --color-bg: var(--cb-bg);
+  --color-surface: var(--cb-surface);
+  --color-surface-2: var(--cb-surface-2);
+  --color-line: var(--cb-line);
+  --color-line-strong: var(--cb-line-strong);
+  --color-text: var(--cb-text);
+  --color-muted: var(--cb-muted);
+  --color-green: var(--cb-green);
+  --color-green-ink: var(--cb-green-ink);
+  --color-cyan: var(--cb-cyan);
+  --color-amber: var(--cb-amber);
+  --color-red: var(--cb-red);
+  --color-btn: var(--cb-btn);
+  --color-btn-ink: var(--cb-btn-ink);
+
+  --font-dot: 'Doto', ui-monospace, monospace;
+  --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  --radius-card: 24px;
+  --radius-panel: 28px;
+  --radius-pill: 9999px;
+}

@@ -1,0 +1,19 @@
+services:
+  web:
+    profiles: ['app']
+    build:
+      context: ../..
+      dockerfile: apps/web/Dockerfile
+    ports:
+      - '${WEB_HOST_PORT:-3000}:80'
+    depends_on:
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:80/index.html']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    networks:
+      - cinebook

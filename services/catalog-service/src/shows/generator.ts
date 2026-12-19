@@ -1,5 +1,5 @@
 import type { ShowFormat } from '@cinebook/contracts/catalog';
-import type { Pool } from '@cinebook/db';
+import { withTransaction, type Pool } from '@cinebook/db';
 import type { Logger } from '@cinebook/logger';
 import { uuidv7 } from 'uuidv7';
 import type { CatalogCache } from '../cache/index.js';
@@ -131,8 +131,21 @@ export async function generateShows(options: {
   logger: Logger;
   daysAhead: number;
   startDate?: string;
+  /** Optional test hook invoked before each slot insert (1-based index within the day). */
+  beforeSlotInsert?: (info: {
+    screenId: string;
+    dateStr: string;
+    slotIndex: number;
+  }) => Promise<void> | void;
 }): Promise<{ skipped: boolean; created: number }> {
-  const { pool, cache, logger, daysAhead, startDate = getTodayIstDate() } = options;
+  const {
+    pool,
+    cache,
+    logger,
+    daysAhead,
+    startDate = getTodayIstDate(),
+    beforeSlotInsert,
+  } = options;
 
   let lockToken: string | null = null;
   if (cache) {
@@ -184,42 +197,61 @@ export async function generateShows(options: {
         const dateStr = addDaysToDate(startDate, d);
         const { start, end } = getIstDayBounds(dateStr);
 
-        const existing = await pool.query<{ exists: boolean }>(
-          `SELECT EXISTS (
-             SELECT 1 FROM shows
-             WHERE screen_id = $1 AND starts_at >= $2 AND starts_at < $3
-           ) AS exists`,
-          [screen.id, start, end],
-        );
-
-        if (existing.rows[0]?.exists) {
-          continue;
-        }
-
         const planned = generateSlotsForScreenDay({ screen, dateStr, movies });
-        for (const slot of planned) {
-          try {
-            await pool.query(
-              `INSERT INTO shows (id, movie_id, screen_id, starts_at, ends_at, format, language, status)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, 'SCHEDULED')`,
-              [
-                uuidv7(),
-                slot.movieId,
-                slot.screenId,
-                slot.startsAt,
-                slot.endsAt,
-                slot.format,
-                slot.language,
-              ],
-            );
-            created += 1;
-          } catch (err) {
-            if (isExclusionViolation(err)) {
-              continue;
-            }
-            throw err;
+
+        // Insert an entire (screen, day) atomically inside one transaction so a
+        // crash or error mid-day never leaves a half-filled schedule behind.
+        // Savepoints isolate 23P01 overlap conflicts without aborting the transaction.
+        const dayCreated = await withTransaction(pool, async (client) => {
+          const check = await client.query<{ exists: boolean }>(
+            `SELECT EXISTS (
+               SELECT 1 FROM shows
+               WHERE screen_id = $1 AND starts_at >= $2 AND starts_at < $3
+             ) AS exists`,
+            [screen.id, start, end],
+          );
+          if (check.rows[0]?.exists) {
+            return 0;
           }
-        }
+
+          let inserted = 0;
+          for (let i = 0; i < planned.length; i++) {
+            const slot = planned[i]!;
+            if (beforeSlotInsert) {
+              await beforeSlotInsert({ screenId: screen.id, dateStr, slotIndex: i + 1 });
+            }
+
+            const sp = `sp_slot_${i}`;
+            await client.query(`SAVEPOINT ${sp}`);
+            try {
+              await client.query(
+                `INSERT INTO shows (id, movie_id, screen_id, starts_at, ends_at, format, language, status)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, 'SCHEDULED')`,
+                [
+                  uuidv7(),
+                  slot.movieId,
+                  slot.screenId,
+                  slot.startsAt,
+                  slot.endsAt,
+                  slot.format,
+                  slot.language,
+                ],
+              );
+              await client.query(`RELEASE SAVEPOINT ${sp}`);
+              inserted += 1;
+            } catch (err) {
+              if (isExclusionViolation(err)) {
+                await client.query(`ROLLBACK TO SAVEPOINT ${sp}`);
+                await client.query(`RELEASE SAVEPOINT ${sp}`);
+                continue;
+              }
+              throw err;
+            }
+          }
+          return inserted;
+        });
+
+        created += dayCreated;
       }
     }
 

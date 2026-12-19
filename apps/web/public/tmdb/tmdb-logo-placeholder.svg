@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 48" role="img" aria-label="TMDB attribution placeholder">
+  <rect width="280" height="48" rx="10" fill="#0d253f" />
+  <rect x="16" y="14" width="64" height="20" rx="10" fill="#01b4e4" />
+  <text x="94" y="30" font-family="Inter, Arial, sans-serif" font-size="16" font-weight="700" fill="#90cea1">
+    TMDB (Placeholder)
+  </text>
+</svg>

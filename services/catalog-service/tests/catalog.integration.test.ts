@@ -449,4 +449,47 @@ describe('@cinebook/catalog-service integration', () => {
     expect(res.body.items).toHaveLength(8);
     expect(res.headers['x-cache']).toBe('MISS');
   });
+
+  it('14. Part 0: rolls back entire (screen, day) on mid-day failure and completes cleanly on rerun', async () => {
+    await seedCatalogInfra(testDb.pool);
+    await seedFallbackMovies(testDb.pool);
+
+    const screenRes = await testDb.pool.query<{ id: string }>('SELECT id FROM screens LIMIT 1');
+    const targetScreenId = screenRes.rows[0]!.id;
+    const startDate = getTodayIstDate();
+
+    await expect(
+      generateShows({
+        pool: testDb.pool,
+        logger,
+        daysAhead: 1,
+        startDate,
+        beforeSlotInsert({ screenId, slotIndex }) {
+          if (screenId === targetScreenId && slotIndex === 3) {
+            throw new Error('simulated crash on 3rd insert');
+          }
+        },
+      }),
+    ).rejects.toThrow('simulated crash on 3rd insert');
+
+    const afterFail = await testDb.pool.query<{ count: string }>(
+      'SELECT count(*)::text AS count FROM shows WHERE screen_id = $1',
+      [targetScreenId],
+    );
+    expect(afterFail.rows[0]?.count).toBe('0');
+
+    const rerun = await generateShows({
+      pool: testDb.pool,
+      logger,
+      daysAhead: 1,
+      startDate,
+    });
+    expect(rerun.created).toBeGreaterThan(0);
+
+    const afterRerun = await testDb.pool.query<{ count: string }>(
+      'SELECT count(*)::text AS count FROM shows WHERE screen_id = $1',
+      [targetScreenId],
+    );
+    expect(Number(afterRerun.rows[0]?.count)).toBeGreaterThanOrEqual(4);
+  });
 });
