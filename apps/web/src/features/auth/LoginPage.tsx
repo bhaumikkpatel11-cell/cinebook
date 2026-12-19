@@ -6,7 +6,7 @@ import { apiFetch } from '@/lib/api/client';
 import { isApiError } from '@/lib/api/errors';
 import { scheduleProactiveRefresh } from '@/lib/auth/refresh';
 import { useAuthStore } from '@/lib/auth/store';
-import { applyTheme, getInitialTheme, saveTheme } from '@/lib/theme';
+import { useThemeStore } from '@/lib/theme';
 
 type AuthTab = 'signin' | 'signup';
 
@@ -20,6 +20,7 @@ export default function LoginPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const setSession = useAuthStore((s) => s.setSession);
+  const toggleTheme = useThemeStore((s) => s.toggleTheme);
 
   const [tab, setTab] = useState<AuthTab>('signin');
   const [name, setName] = useState('');
@@ -35,13 +36,6 @@ export default function LoginPage() {
     setTab(nextTab);
     setFieldErrors({});
     setServerError(null);
-  };
-
-  const toggleTheme = () => {
-    const current = getInitialTheme();
-    const next = current === 'dark' ? 'light' : 'dark';
-    applyTheme(next);
-    saveTheme(next);
   };
 
   const handleSubmit = async (e: FormEvent) => {

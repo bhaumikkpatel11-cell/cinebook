@@ -4,10 +4,8 @@ import {
   Button,
   Card,
   Chip,
-  DotBarChart,
   DotHeading,
   DotPoster,
-  DotQR,
   EmptyState,
   ErrorState,
   Field,
@@ -16,15 +14,16 @@ import {
   Modal,
   Pill,
   PixelCheck,
-  RaceGrid,
   Seat,
   SeatLegend,
   Skeleton,
   Spinner,
   StatusBadge,
   useToastStore,
-  type RaceDotState,
 } from '@/design/components';
+import { DotBarChart } from '@/design/components/DotBarChart';
+import { DotQR } from '@/design/components/DotQR';
+import { RaceGrid, type RaceDotState } from '@/design/components/RaceGrid';
 
 function GalleryColumn({ theme }: { theme: 'dark' | 'light' }) {
   const [selectedSeat, setSelectedSeat] = useState(true);

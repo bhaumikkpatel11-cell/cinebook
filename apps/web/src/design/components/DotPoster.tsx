@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Star } from 'lucide-react';
-import { pickPosterPalette } from '@/lib/hash';
+import { pickPosterColorVar } from '@/lib/hash';
 
 export interface DotPosterProps {
   movieId: string;
@@ -9,28 +9,6 @@ export interface DotPosterProps {
   rating?: number | null;
   className?: string;
   compact?: boolean;
-}
-
-function useCurrentTheme(): 'dark' | 'light' {
-  const [theme, setTheme] = useState<'dark' | 'light'>(() =>
-    typeof document !== 'undefined' &&
-    document.documentElement.getAttribute('data-theme') === 'light'
-      ? 'light'
-      : 'dark',
-  );
-
-  useEffect(() => {
-    const observer = new MutationObserver(() => {
-      setTheme(document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark');
-    });
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['data-theme'],
-    });
-    return () => observer.disconnect();
-  }, []);
-
-  return theme;
 }
 
 export function DotPoster({
@@ -42,16 +20,14 @@ export function DotPoster({
   compact = false,
 }: DotPosterProps) {
   const [imgError, setImgError] = useState(false);
-  const theme = useCurrentTheme();
-  const palette = pickPosterPalette(movieId);
-  const dotColor = theme === 'light' ? palette.light : palette.dark;
+  const dotColor = pickPosterColorVar(movieId);
   const showImage = Boolean(posterUrl) && !imgError;
 
   return (
     <div
       className={[
         'relative overflow-hidden rounded-[22px] border border-line bg-surface',
-        compact ? 'aspect-[2/3]' : 'aspect-[3/4]',
+        compact ? 'aspect-[2/3]' : 'aspect-[2/3] sm:aspect-[3/4]',
         className,
       ]
         .filter(Boolean)
@@ -78,18 +54,18 @@ export function DotPoster({
       )}
 
       {rating !== null && rating !== undefined && !compact ? (
-        <div className="absolute left-3 top-3 inline-flex items-center gap-1 rounded-full border border-line bg-bg/85 px-2.5 py-1 text-xs font-semibold text-text backdrop-blur-sm">
-          <Star className="h-3 w-3 fill-current" aria-hidden="true" />
+        <div className="absolute left-2 top-2 inline-flex items-center gap-1 rounded-full border border-line bg-bg/85 px-2 py-0.5 text-[11px] font-semibold text-text backdrop-blur-sm sm:left-3 sm:top-3 sm:px-2.5 sm:py-1 sm:text-xs">
+          <Star className="h-2.5 w-2.5 fill-current sm:h-3 sm:w-3" aria-hidden="true" />
           <span>{rating.toFixed(1)}</span>
         </div>
       ) : null}
 
       {!compact ? (
         <div
-          className="absolute inset-x-0 bottom-0 px-4 py-3.5 backdrop-blur-xs"
+          className="absolute inset-x-0 bottom-0 px-3 py-2.5 backdrop-blur-xs sm:px-4 sm:py-3.5"
           style={{ backgroundColor: 'var(--cb-poster-plate)' }}
         >
-          <p className="font-dot text-lg font-black uppercase leading-[1.08] text-text line-clamp-2">
+          <p className="font-dot text-[clamp(0.82rem,2.6vw,1.1rem)] font-black uppercase leading-[1.08] text-text line-clamp-2">
             {title}
           </p>
         </div>

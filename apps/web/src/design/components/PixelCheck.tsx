@@ -1,45 +1,53 @@
-// 9x9 circular pixel checkmark matching docs/design/Ticket & my bookings.
-const GRID: number[][] = [
-  [0, 0, 1, 1, 1, 1, 1, 0, 0],
-  [0, 1, 1, 1, 1, 1, 1, 1, 0],
-  [1, 1, 1, 1, 1, 1, 0, 1, 1],
-  [1, 1, 1, 1, 1, 0, 1, 1, 1],
-  [1, 0, 1, 1, 0, 1, 1, 1, 1],
-  [1, 1, 0, 0, 1, 1, 1, 1, 1],
-  [1, 1, 1, 0, 1, 1, 1, 1, 1],
-  [0, 1, 1, 1, 1, 1, 1, 1, 0],
-  [0, 0, 1, 1, 1, 1, 1, 0, 0],
+// 9x9 solid green dot circle with the check mark cut out (transparent).
+export const PIXEL_CHECK_MAP: readonly string[] = [
+  '..#####..',
+  '.#######.',
+  '#########',
+  '#######.#',
+  '#.####..#',
+  '#..##..##',
+  '##....###',
+  '.###.####',
+  '..#####..',
 ];
 
-export function PixelCheck({ className = '' }: { className?: string }) {
+export interface PixelCheckProps {
+  size?: number;
+  ariaLabel?: string;
+  className?: string;
+}
+
+const BASE_GRID_PX = 9 * 6 + 8 * 2; // 70px (6px dots, 2px gap)
+
+export function PixelCheck({
+  size = BASE_GRID_PX,
+  ariaLabel = 'Booking confirmed',
+  className = '',
+}: PixelCheckProps) {
+  const scale = size / BASE_GRID_PX;
+  const dotPx = 6 * scale;
+  const gapPx = 2 * scale;
+  const radiusPx = 1 * scale;
+
   return (
     <div
       role="img"
-      aria-label="Success checkmark"
-      className={['cb-animate-pop inline-grid grid-cols-9 gap-[3px]', className]
-        .filter(Boolean)
-        .join(' ')}
+      aria-label={ariaLabel}
+      className={['cb-animate-pop inline-grid grid-cols-9', className].filter(Boolean).join(' ')}
+      style={{ gap: `${gapPx}px` }}
     >
-      {GRID.flatMap((row, rIdx) =>
-        row.map((cell, cIdx) => {
-          const isCheck =
-            (rIdx === 2 && cIdx === 6) ||
-            (rIdx === 3 && cIdx === 5) ||
-            (rIdx === 4 && (cIdx === 1 || cIdx === 4)) ||
-            (rIdx === 5 && (cIdx === 2 || cIdx === 3)) ||
-            (rIdx === 6 && cIdx === 3);
-
+      {PIXEL_CHECK_MAP.flatMap((row, rIdx) =>
+        row.split('').map((cell, cIdx) => {
+          const filled = cell === '#';
           return (
             <span
               key={`${rIdx}-${cIdx}`}
-              className="h-[6px] w-[6px] rounded-[1.5px]"
+              data-dot={filled ? 'green' : 'empty'}
               style={{
-                backgroundColor: isCheck
-                  ? 'var(--cb-green)'
-                  : cell === 1
-                    ? 'var(--cb-surface-2)'
-                    : 'transparent',
-                boxShadow: isCheck ? '0 0 8px rgba(61, 220, 132, 0.45)' : undefined,
+                width: `${dotPx}px`,
+                height: `${dotPx}px`,
+                borderRadius: `${radiusPx}px`,
+                backgroundColor: filled ? 'var(--cb-green)' : 'transparent',
               }}
             />
           );

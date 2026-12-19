@@ -166,10 +166,22 @@ export default function MoviePage() {
                     : 'border-line bg-surface text-text hover:bg-surface-2',
                 ].join(' ')}
               >
-                <span className="font-mono text-[10px] tracking-wider opacity-80">
+                <span
+                  className={[
+                    'font-mono text-[10px] tracking-wider opacity-80',
+                    active ? 'text-btn-ink' : 'text-muted',
+                  ].join(' ')}
+                >
                   {day.weekday}
                 </span>
-                <span className="font-dot text-xl font-black leading-tight">{day.dayNum}</span>
+                <span
+                  className={[
+                    'font-dot text-xl font-black leading-tight',
+                    active ? 'text-btn-ink' : 'text-text',
+                  ].join(' ')}
+                >
+                  {day.dayNum}
+                </span>
               </button>
             );
           })}
@@ -223,12 +235,14 @@ export default function MoviePage() {
                     <Link
                       key={slot.id}
                       to={`/shows/${slot.id}/seats`}
-                      className="inline-flex min-h-[52px] min-w-[96px] flex-col items-center justify-center rounded-[14px] border border-green/70 bg-bg px-3.5 py-1.5 text-center transition hover:bg-green/10"
+                      className="inline-flex min-h-[54px] min-w-[116px] flex-col items-center justify-center rounded-[14px] border border-green/70 bg-bg px-3.5 py-2 text-center transition hover:bg-green/10"
                     >
                       <span className="text-xs font-bold text-text">
                         {formatShowTimeIst(slot.startsAt)}
                       </span>
-                      <span className="font-mono text-[10px] text-muted">{slot.format}</span>
+                      <span className="whitespace-nowrap font-mono text-[10px] text-muted">
+                        {slot.format} · {slot.screenName}
+                      </span>
                     </Link>
                   ))}
                 </div>

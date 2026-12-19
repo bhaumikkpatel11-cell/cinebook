@@ -22,6 +22,14 @@
     border-color: var(--cb-line);
   }
 
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    color: inherit;
+  }
+
   :focus-visible {
     outline: 2px solid var(--cb-cyan);
     outline-offset: 2px;

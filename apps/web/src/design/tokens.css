@@ -21,6 +21,14 @@
   --cb-poster-plate: rgba(11, 12, 14, 0.82);
   --cb-cyan-glow: 0 0 18px rgba(94, 230, 242, 0.25);
   --cb-green-glow: 0 0 16px rgba(61, 220, 132, 0.45);
+  --poster-1: #5ee6f2;
+  --poster-2: #ff7eb6;
+  --poster-3: #f5b940;
+  --poster-4: #7ca8ff;
+  --poster-5: #ff7a6b;
+  --poster-6: #3ddc84;
+  --poster-7: #b490ff;
+  --poster-8: #e5dc52;
 }
 
 [data-theme='light'] {
@@ -43,6 +51,14 @@
   --cb-poster-plate: rgba(255, 255, 255, 0.86);
   --cb-cyan-glow: 0 0 12px rgba(10, 127, 141, 0.14);
   --cb-green-glow: 0 0 10px rgba(19, 122, 63, 0.28);
+  --poster-1: #0a7f8d;
+  --poster-2: #be185d;
+  --poster-3: #b45309;
+  --poster-4: #1d4ed8;
+  --poster-5: #c2412d;
+  --poster-6: #137a3f;
+  --poster-7: #6d28d9;
+  --poster-8: #854d0e;
 }
 
 @theme inline {

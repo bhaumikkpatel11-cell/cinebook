@@ -13,18 +13,9 @@ export function fnv1aHash(input: string): number {
   return h >>> 0;
 }
 
-export const POSTER_PALETTE = [
-  { dark: '#5EE6F2', light: '#0A7F8D' }, // cyan
-  { dark: '#FF7EB6', light: '#BE185D' }, // pink
-  { dark: '#F5B940', light: '#B45309' }, // amber
-  { dark: '#7CA8FF', light: '#1D4ED8' }, // blue
-  { dark: '#FF7A6B', light: '#C2412D' }, // coral
-  { dark: '#3DDC84', light: '#137A3F' }, // green
-  { dark: '#B490FF', light: '#6D28D9' }, // violet
-  { dark: '#E5DC52', light: '#854D0E' }, // yellow
-] as const;
+export const POSTER_VAR_COUNT = 8;
 
-export function pickPosterPalette(seed: string) {
-  const index = fnv1aHash(seed) % POSTER_PALETTE.length;
-  return POSTER_PALETTE[index]!;
+export function pickPosterColorVar(seed: string): string {
+  const index = (fnv1aHash(seed) % POSTER_VAR_COUNT) + 1;
+  return `var(--poster-${index})`;
 }

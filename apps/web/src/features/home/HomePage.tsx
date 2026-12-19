@@ -277,10 +277,10 @@ export default function HomePage() {
         </div>
 
         {moviesQuery.isLoading ? (
-          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-[repeat(2,minmax(150px,1fr))] gap-3 sm:grid-cols-2 sm:gap-5 lg:grid-cols-4">
             {Array.from({ length: 8 }, (_, idx) => (
               <div key={idx} className="flex flex-col gap-2.5">
-                <Skeleton className="aspect-[3/4] w-full rounded-[22px]" />
+                <Skeleton className="aspect-[2/3] w-full rounded-[22px] sm:aspect-[3/4]" />
                 <Skeleton className="h-4 w-2/3" />
               </div>
             ))}
@@ -313,13 +313,13 @@ export default function HomePage() {
           />
         ) : (
           <>
-            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid grid-cols-[repeat(2,minmax(150px,1fr))] gap-3 sm:grid-cols-2 sm:gap-5 lg:grid-cols-4">
               {movies.map((movie, idx) => (
                 <Link
                   key={movie.id}
                   to={`/movies/${movie.id}?city=${encodeURIComponent(activeCity)}`}
                   className={[
-                    'group flex flex-col gap-2.5 rounded-[22px] focus-visible:outline-2',
+                    'group flex min-w-0 flex-col gap-2 rounded-[22px] focus-visible:outline-2 sm:gap-2.5',
                     !animatedOnceRef.current ? 'cb-animate-rise' : '',
                   ].join(' ')}
                   style={
@@ -336,8 +336,8 @@ export default function HomePage() {
                       rating={movie.rating}
                     />
                   </div>
-                  <div className="flex items-center justify-between gap-2 px-1 text-xs text-muted">
-                    <span className="truncate">
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 px-0.5 text-[11px] text-muted sm:px-1 sm:text-xs">
+                    <span className="min-w-0">
                       {movie.genres[0] ?? 'Movie'} · {formatRuntime(movie.runtimeMin)}
                     </span>
                     <span className="shrink-0">{movie.languages[0] ?? 'English'}</span>
@@ -347,9 +347,12 @@ export default function HomePage() {
             </div>
             <div ref={sentinelRef} className="h-6" aria-hidden="true" />
             {moviesQuery.isFetchingNextPage ? (
-              <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="grid grid-cols-[repeat(2,minmax(150px,1fr))] gap-3 sm:grid-cols-2 sm:gap-5 lg:grid-cols-4">
                 {Array.from({ length: 4 }, (_, idx) => (
-                  <Skeleton key={idx} className="aspect-[3/4] w-full rounded-[22px]" />
+                  <Skeleton
+                    key={idx}
+                    className="aspect-[2/3] w-full rounded-[22px] sm:aspect-[3/4]"
+                  />
                 ))}
               </div>
             ) : null}

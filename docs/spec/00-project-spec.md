@@ -193,8 +193,9 @@ Seat code = row + number, for example `F7`.
 
 ### Booking state machine
 ```
-PENDING --(payment ok)--> CONFIRMED --(cancel)--> CANCELLED
+PENDING --(payment ok)--> CONFIRMED --(cancel, >2 h before show)--> CANCELLED
    |  \--(payment fail)--> FAILED
+   |  \--(user releases hold)--> CANCELLED   (no payment, so no refund)
    \----(hold expired)---> EXPIRED
 ```
 Terminal: FAILED, EXPIRED, CANCELLED. Illegal transitions are rejected in code
@@ -217,13 +218,19 @@ processed_events(event_id uuid pk, processed_at timestamptz)
 
 ### Hold algorithm (booking-service, the core)
 1. Validate; sort seat codes; check every seat exists and is not blocked (layout from catalog, cached in Redis).
-2. Redis Lua script: `SET seat:{showId}:{code} {userId} NX PX 300000` for all seats, all-or-nothing.
-   Any taken → release the ones just set → 409 `SEAT_TAKEN` with the taken codes.
-3. DB transaction: insert booking (PENDING, `expires_at = now() + 5 min`) + booking_seats
-   (`active = true`) + outbox `booking.held`. Unique violation `23505` → release Redis keys → 409.
+2. Generate the booking id (UUID v7) first. Redis Lua script checks every
+   `seat:{showId}:{code}` key and, only if none exists, sets all of them to the booking id
+   with `PX = hold TTL` (same TTL as the DB hold, so Redis never outlives the truth).
+   Any taken → set nothing → 409 `SEAT_TAKEN` with the taken codes.
+   Redis unreachable → skip this step (log + metric); the DB still guarantees correctness.
+3. DB transaction (READ COMMITTED): **lazy expiry** first (mark PENDING bookings on these seats
+   whose `expires_at < now()` as EXPIRED and their seats inactive, locking rows in seat-code order),
+   then insert booking (PENDING, `expires_at = now() + 5 min`, price snapshot) + booking_seats
+   (`active = true`, sorted by seat code) + outbox `booking.held`.
+   Unique violation `23505` → release this booking's Redis keys → 409.
 4. Commit → respond 201 with the booking and `expiresAt`.
 5. Seat state for the map is read from **Postgres** (active booking_seats), never from Redis alone.
-6. Release: Lua script deletes a key only if its value equals the userId.
+6. Release: Lua script deletes a key only if its value equals this booking's id.
 
 ---
 
@@ -241,7 +248,8 @@ processed_events(event_id uuid pk, processed_at timestamptz)
 | GET `/api/movies/:id` | catalog | — | |
 | GET `/api/movies/:id/shows?city&date` | catalog | — | grouped by theater |
 | GET `/api/shows/:id` | catalog | — | show + screen layout + prices |
-| GET `/api/shows/:id/seats` | booking | — | `{ booked: [], held: [] }` |
+| GET `/api/shows/:id/seats` | booking | optional | `{ booked: [], held: [], mine: [] }` |
+| GET `/api/availability?showIds=a,b,c` | booking | — | per show: `AVAILABLE` / `FILLING_FAST` / `SOLD_OUT` + seats left |
 | POST `/api/bookings/hold` | booking | user | Idempotency-Key required |
 | DELETE `/api/bookings/:id/hold` | booking | owner | release seats early |
 | GET `/api/bookings/:id` | booking | owner | |
@@ -267,6 +275,7 @@ validated by Zod schemas in `@cinebook/contracts/events`.
 | `booking.held` | booking | realtime fan-out |
 | `booking.confirmed` | booking | notification, realtime |
 | `booking.failed` / `booking.expired` | booking | realtime |
+| `booking.released` | booking | realtime (user released a PENDING hold; no refund) |
 | `booking.cancelled` | booking | payment (refund), realtime |
 | `payment.succeeded` / `payment.failed` | payment | booking (saga) |
 | `payment.refunded` | payment | notification |

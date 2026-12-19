@@ -1,6 +1,11 @@
+import { useState } from 'react';
 import { Card, DotHeading } from '@/design/components';
 
+const repoUrl = (import.meta.env.VITE_REPO_URL as string | undefined)?.trim();
+
 export default function AboutPage() {
+  const [tmdbLogoError, setTmdbLogoError] = useState(false);
+
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-8">
       <div>
@@ -49,26 +54,37 @@ export default function AboutPage() {
         <DotHeading as="h2" className="text-2xl">
           TMDB ATTRIBUTION
         </DotHeading>
-        <img
-          src="/tmdb/tmdb-logo-placeholder.svg"
-          alt="TMDB logo placeholder"
-          className="h-10 w-auto self-start"
-        />
+        {tmdbLogoError ? (
+          <span
+            aria-label="TMDB"
+            className="inline-flex w-fit items-center rounded-full border border-line-strong bg-bg px-4 py-1.5 font-dot text-lg font-black uppercase tracking-widest text-cyan"
+          >
+            TMDB
+          </span>
+        ) : (
+          <img
+            src="/tmdb/tmdb-logo.svg"
+            alt="TMDB"
+            onError={() => setTmdbLogoError(true)}
+            className="h-8 w-auto self-start"
+          />
+        )}
         <p className="text-sm text-muted">
           This product uses the TMDB API but is not endorsed or certified by TMDB.
         </p>
-        <p className="text-xs text-muted">
-          Source code:{' '}
-          <a
-            href="https://github.com/example/cinebook"
-            target="_blank"
-            rel="noreferrer"
-            className="text-text underline underline-offset-4"
-          >
-            github.com/example/cinebook
-          </a>{' '}
-          (placeholder URL).
-        </p>
+        {repoUrl ? (
+          <p className="text-xs text-muted">
+            Source code:{' '}
+            <a
+              href={repoUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="text-text underline underline-offset-4"
+            >
+              {repoUrl.replace(/^https?:\/\//, '')}
+            </a>
+          </p>
+        ) : null}
       </Card>
     </div>
   );
