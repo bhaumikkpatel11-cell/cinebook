@@ -13,6 +13,7 @@ export interface RouteDef {
   path: string;
   prefix?: boolean;
   target: string;
+  targetDefault?: string;
   rewrite?: [from: string, to: string];
   auth: RouteAuth;
   rateLimit?: RateLimitRule;

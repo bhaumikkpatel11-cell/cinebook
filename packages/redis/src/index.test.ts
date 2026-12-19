@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { checkRedis, defineScript, type RedisClient } from './index.js';
+import { checkRedis, createRedis, defineScript, type RedisClient } from './index.js';
 
 describe('@cinebook/redis unit', () => {
   it('checkRedis returns ok on PONG and fail on error', async () => {
@@ -29,5 +29,19 @@ describe('@cinebook/redis unit', () => {
     const result = await run('seat:1:A1', 'user-1');
     expect(result).toBe(1);
     expect(mockCmd).toHaveBeenCalledWith('seat:1:A1', 'user-1');
+  });
+
+  it('createRedis passes optional ioredis tuning flags through', () => {
+    const client = createRedis('redis://127.0.0.1:6399', {
+      name: 'opts-test',
+      enableOfflineQueue: false,
+      commandTimeout: 250,
+      maxRetriesPerRequest: null,
+    });
+    expect(client.options.connectionName).toBe('opts-test');
+    expect(client.options.enableOfflineQueue).toBe(false);
+    expect(client.options.commandTimeout).toBe(250);
+    expect(client.options.maxRetriesPerRequest).toBeNull();
+    client.disconnect();
   });
 });

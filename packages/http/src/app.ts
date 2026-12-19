@@ -13,6 +13,7 @@ export interface CreateAppOptions {
   logger: Logger;
   routes: (app: Express) => void;
   readiness: () => Promise<ReadinessCheckResult>;
+  parseJson?: boolean;
 }
 
 function resolveRequestId(req: Request): string {
@@ -28,12 +29,14 @@ function isMalformedJsonError(err: unknown): boolean {
 }
 
 export function createApp(options: CreateAppOptions): Express {
-  const { service, logger, routes, readiness } = options;
+  const { service, logger, routes, readiness, parseJson = true } = options;
   const app = express();
 
   app.disable('x-powered-by');
   app.use(helmet());
-  app.use(express.json({ limit: '100kb' }));
+  if (parseJson) {
+    app.use(express.json({ limit: '100kb' }));
+  }
 
   app.use((req: Request, res: Response, next: NextFunction) => {
     const requestId = resolveRequestId(req);

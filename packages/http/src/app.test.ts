@@ -188,4 +188,30 @@ describe('@cinebook/http', () => {
       .set('x-user-role', 'ADMIN');
     expect(okAdmin.status).toBe(200);
   });
+
+  it('skips express.json() body parsing when parseJson is false', async () => {
+    const app = createApp({
+      service: 'proxy-service',
+      logger: createSilentLogger(),
+      readiness: async () => ({}),
+      parseJson: false,
+      routes(router) {
+        router.post('/raw', (req, res) => {
+          const chunks: Buffer[] = [];
+          req.on('data', (chunk: Buffer) => chunks.push(chunk));
+          req.on('end', () => {
+            res.json({
+              hasParsedBody: req.body !== undefined,
+              raw: Buffer.concat(chunks).toString('utf8'),
+            });
+          });
+        });
+      },
+    });
+
+    const res = await request(app).post('/raw').send({ hello: 'world' });
+    expect(res.status).toBe(200);
+    expect(res.body.hasParsedBody).toBe(false);
+    expect(res.body.raw).toBe('{"hello":"world"}');
+  });
 });

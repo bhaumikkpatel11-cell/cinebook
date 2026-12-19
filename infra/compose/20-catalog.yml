@@ -1,0 +1,43 @@
+services:
+  catalog-service:
+    profiles: ['app']
+    build:
+      context: ../..
+      dockerfile: services/catalog-service/Dockerfile
+    env_file:
+      - path: ../../services/catalog-service/.env
+        required: false
+    environment:
+      NODE_ENV: production
+      PORT: '4002'
+      DATABASE_URL: postgresql://cinebook_catalog:${CATALOG_DB_PASSWORD:-cinebook_catalog_dev}@postgres:5432/cinebook_catalog
+      REDIS_URL: redis://redis:6379
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev-internal-token-change-me}
+      TMDB_READ_TOKEN: ${TMDB_READ_TOKEN:-}
+      SYNC_ON_START: ${SYNC_ON_START:-true}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:4002/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    networks:
+      - cinebook
+
+  gateway:
+    environment:
+      SERVICE_CATALOG_URL: http://catalog-service:4002
+    depends_on:
+      catalog-service:
+        condition: service_healthy

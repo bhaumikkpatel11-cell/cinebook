@@ -52,4 +52,33 @@ describe('gateway route registry', () => {
       ),
     ).toThrow(/conflict/i);
   });
+
+  it('uses targetDefault when env var is unset and prefers env var when set', () => {
+    const routes = compileRoutes(
+      [
+        {
+          method: 'GET',
+          path: '/api/catalog-default',
+          target: 'SERVICE_UNSET_URL',
+          targetDefault: 'http://localhost:4002/',
+          auth: 'public',
+        },
+        {
+          method: 'GET',
+          path: '/api/catalog-override',
+          target: 'SERVICE_CATALOG_URL',
+          targetDefault: 'http://localhost:4999',
+          auth: 'public',
+        },
+      ],
+      env,
+    );
+
+    expect(matchRoute(routes, 'GET', '/api/catalog-default')?.targetUrl).toBe(
+      'http://localhost:4002',
+    );
+    expect(matchRoute(routes, 'GET', '/api/catalog-override')?.targetUrl).toBe(
+      'http://localhost:4002',
+    );
+  });
 });

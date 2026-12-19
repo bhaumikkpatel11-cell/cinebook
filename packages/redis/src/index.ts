@@ -6,15 +6,20 @@ export type RedisClient = Redis;
 export interface CreateRedisOptions {
   name: string;
   logger?: Logger;
+  enableOfflineQueue?: boolean;
+  commandTimeout?: number;
+  maxRetriesPerRequest?: number | null;
 }
 
 export function createRedis(url: string, options: CreateRedisOptions): RedisClient {
-  const { name, logger } = options;
+  const { name, logger, enableOfflineQueue, commandTimeout, maxRetriesPerRequest = 3 } = options;
 
   const client = new Redis(url, {
     connectionName: name,
     lazyConnect: false,
-    maxRetriesPerRequest: 3,
+    maxRetriesPerRequest,
+    ...(enableOfflineQueue !== undefined ? { enableOfflineQueue } : {}),
+    ...(commandTimeout !== undefined ? { commandTimeout } : {}),
     retryStrategy: (times: number) => Math.min(times * 100, 3000),
   });
 

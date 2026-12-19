@@ -54,10 +54,10 @@ export function compileRoutes(defs: RouteDef[], env: NodeJS.ProcessEnv): Compile
     const normalizedPath = normalizePath(raw.path);
     const prefix = raw.prefix ?? false;
 
-    const targetUrl = env[raw.target]?.trim();
+    const targetUrl = (env[raw.target]?.trim() || raw.targetDefault?.trim()) ?? '';
     if (!targetUrl) {
       throw new Error(
-        `Gateway route "${method} ${normalizedPath}" references unset target env var "${raw.target}"`,
+        `Gateway route "${method} ${normalizedPath}" references unset target env var "${raw.target}" with no targetDefault`,
       );
     }
 
