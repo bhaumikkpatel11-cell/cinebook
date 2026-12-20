@@ -6,8 +6,10 @@ import type {
   MovieListQuery,
   MovieShowsQuery,
 } from '@cinebook/contracts/catalog';
+import { conflict, httpClient, unavailable } from '@cinebook/http';
 import type { Request, Response } from 'express';
 import { CACHE_CONTROL_HEADER, type CacheResult } from '../cache/index.js';
+import { getActiveCatalogRepository } from '../repositories/catalog.repository.js';
 import type { CatalogService } from '../services/catalog.service.js';
 
 function sendCached<T>(req: Request, res: Response, result: CacheResult<T>): void {
@@ -24,7 +26,16 @@ function sendCached<T>(req: Request, res: Response, result: CacheResult<T>): voi
   res.status(200).send(result.serialized);
 }
 
-export function createCatalogController(service: CatalogService) {
+export function createCatalogController(
+  service: CatalogService,
+  options?: { internalToken?: string; bookingUrl?: string },
+) {
+  const internalToken = options?.internalToken ?? process.env.INTERNAL_TOKEN ?? '';
+  const bookingUrl = options?.bookingUrl ?? process.env.BOOKING_URL;
+  const bookingClient = bookingUrl
+    ? httpClient({ baseUrl: bookingUrl, internalToken, timeoutMs: 1500, maxRetries: 1 })
+    : null;
+
   return {
     async listCities(req: Request, res: Response) {
       sendCached(req, res, await service.getCitiesCached());
@@ -122,8 +133,71 @@ export function createCatalogController(service: CatalogService) {
     async cancelShow(req: Request, res: Response) {
       const { id } = req.params as { id: string };
       const { version } = req.body as { version: number };
+
+      if (bookingClient) {
+        let counts: { confirmed: number; pending: number };
+        try {
+          counts = await bookingClient.get<{ confirmed: number; pending: number }>(
+            `/internal/shows/${encodeURIComponent(id)}/active-count`,
+          );
+        } catch {
+          throw unavailable(
+            'BOOKING_UNAVAILABLE',
+            'Unable to verify active bookings for this show',
+          );
+        }
+        if (counts.confirmed > 0 || counts.pending > 0) {
+          throw conflict(
+            'SHOW_HAS_BOOKINGS',
+            'Cannot cancel a show that has confirmed or pending bookings (refund-on-show-cancel is out of scope).',
+            counts,
+          );
+        }
+      }
+
       const show = await service.cancelShow(id, version);
       res.status(200).json(show);
+    },
+
+    async listAdminShows(req: Request, res: Response) {
+      const repo = getActiveCatalogRepository();
+      if (!repo) throw unavailable('CATALOG_NOT_READY', 'Catalog repository is not initialized');
+      const date =
+        typeof req.query.date === 'string' && req.query.date ? req.query.date : undefined;
+      const theaterId =
+        typeof req.query.theaterId === 'string' && req.query.theaterId
+          ? req.query.theaterId
+          : undefined;
+      const cursor =
+        typeof req.query.cursor === 'string' && req.query.cursor ? req.query.cursor : undefined;
+      const limitRaw = Number(req.query.limit ?? 50);
+      const data = await repo.listAdminShows({
+        date,
+        theaterId,
+        cursor,
+        limit: Number.isFinite(limitRaw) ? limitRaw : 50,
+      });
+      res.status(200).json(data);
+    },
+
+    async listAdminMovies(req: Request, res: Response) {
+      const repo = getActiveCatalogRepository();
+      if (!repo) throw unavailable('CATALOG_NOT_READY', 'Catalog repository is not initialized');
+      const cursor =
+        typeof req.query.cursor === 'string' && req.query.cursor ? req.query.cursor : undefined;
+      const limitRaw = Number(req.query.limit ?? 50);
+      const data = await repo.listAdminMovies({
+        cursor,
+        limit: Number.isFinite(limitRaw) ? limitRaw : 50,
+      });
+      res.status(200).json(data);
+    },
+
+    async listAdminTheaters(_req: Request, res: Response) {
+      const repo = getActiveCatalogRepository();
+      if (!repo) throw unavailable('CATALOG_NOT_READY', 'Catalog repository is not initialized');
+      const items = await repo.listAdminTheatersWithScreens();
+      res.status(200).json({ items });
     },
   };
 }

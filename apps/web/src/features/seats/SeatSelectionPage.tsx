@@ -20,9 +20,21 @@ import { formatRupees, formatShowTimeIst } from '@/lib/format';
 import { MAX_SELECTED_SEATS, useSeatSelectionStore } from '@/lib/hold/selection';
 import { useHoldStore } from '@/lib/hold/store';
 import { useHold } from '@/lib/hold/useHold';
+import { useSeatSocket } from '@/lib/realtime/useSeatSocket';
 import { SeatMap } from './SeatMap';
 
 const EMPTY_SEATS: string[] = [];
+
+function formatLocalFeedTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '--:--:--';
+  return date.toLocaleTimeString('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+}
 
 function formatShowDateIst(iso: string): string {
   return new Intl.DateTimeFormat('en-US', {
@@ -58,20 +70,10 @@ export default function SeatSelectionPage() {
   const shakeTimerRef = useRef<number | undefined>(undefined);
   const checkedExistingRef = useRef<string | null>(null);
 
-  const showQuery = useQuery({
-    queryKey: seatKeys.show(showId),
-    enabled: Boolean(showId),
-    queryFn: ({ signal }) => apiFetch(`/shows/${showId}`, { schema: ShowDetail, signal }),
-  });
-
-  const seatsQuery = useQuery({
-    queryKey: seatKeys.seats(showId),
-    enabled: Boolean(showId),
-    refetchInterval: 5000,
-    refetchIntervalInBackground: false,
-    refetchOnWindowFocus: true,
-    queryFn: ({ signal }) => apiFetch(`/shows/${showId}/seats`, { schema: SeatMapSchema, signal }),
-  });
+  const selectedSeatsRef = useRef<string[]>(selectedSeats);
+  selectedSeatsRef.current = selectedSeats;
+  const activeHoldRef = useRef(activeHold);
+  activeHoldRef.current = activeHold;
 
   const triggerSeatsTakenFeedback = useCallback((seats: string[]) => {
     setOptimisticHeld((prev) => Array.from(new Set([...prev, ...seats])));
@@ -83,6 +85,45 @@ export default function SeatSelectionPage() {
       setShakingSeats([]);
     }, 350);
   }, []);
+
+  const handleRealtimeLocked = useCallback(
+    (lockedSeats: string[]) => {
+      if (activeHoldRef.current) return;
+      const currentSelected = selectedSeatsRef.current;
+      if (currentSelected.length === 0) return;
+      const lockedSet = new Set(lockedSeats);
+      const stolen = currentSelected.filter((code) => lockedSet.has(code));
+      if (stolen.length === 0) return;
+
+      removeSeats(showId, stolen);
+      triggerSeatsTakenFeedback(stolen);
+      pushToast(
+        `${stolen.join(', ')} just taken — pick another ${stolen.length === 1 ? 'seat' : 'seats'}`,
+        'error',
+      );
+    },
+    [removeSeats, showId, triggerSeatsTakenFeedback, pushToast],
+  );
+
+  const { connected, viewers, feed, fadingSeats } = useSeatSocket({
+    showId,
+    onSeatLocked: handleRealtimeLocked,
+  });
+
+  const showQuery = useQuery({
+    queryKey: seatKeys.show(showId),
+    enabled: Boolean(showId),
+    queryFn: ({ signal }) => apiFetch(`/shows/${showId}`, { schema: ShowDetail, signal }),
+  });
+
+  const seatsQuery = useQuery({
+    queryKey: seatKeys.seats(showId),
+    enabled: Boolean(showId),
+    refetchInterval: connected ? 30_000 : 5_000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+    queryFn: ({ signal }) => apiFetch(`/shows/${showId}/seats`, { schema: SeatMapSchema, signal }),
+  });
 
   useEffect(() => {
     return () => {
@@ -301,13 +342,61 @@ export default function SeatSelectionPage() {
             </div>
           </div>
 
-          <div className="shrink-0">
+          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+            {connected ? (
+              <div
+                data-testid="live-badge"
+                className="hidden items-center gap-2 rounded-full border border-line bg-surface px-3.5 py-2 text-xs font-medium text-text sm:inline-flex"
+              >
+                <span
+                  className="cb-animate-blink h-2 w-2 shrink-0 rounded-full bg-green"
+                  aria-hidden="true"
+                />
+                <span>
+                  Live
+                  {viewers !== null
+                    ? ` · ${viewers} ${viewers === 1 ? 'person' : 'people'} on this show`
+                    : ''}
+                </span>
+              </div>
+            ) : (
+              <div
+                data-testid="live-badge"
+                className="hidden items-center gap-2 rounded-full border border-line bg-surface px-3.5 py-2 text-xs font-medium text-muted sm:inline-flex"
+              >
+                <span className="h-2 w-2 shrink-0 rounded-full bg-muted" aria-hidden="true" />
+                <span>Reconnecting…</span>
+              </div>
+            )}
             <ThemeToggle />
           </div>
         </header>
 
+        {/* Compact mobile live badge row */}
+        <div className="sm:hidden">
+          {connected ? (
+            <div className="inline-flex items-center gap-2 rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-medium text-text">
+              <span
+                className="cb-animate-blink h-2 w-2 shrink-0 rounded-full bg-green"
+                aria-hidden="true"
+              />
+              <span>
+                Live
+                {viewers !== null
+                  ? ` · ${viewers} ${viewers === 1 ? 'person' : 'people'} on this show`
+                  : ''}
+              </span>
+            </div>
+          ) : (
+            <div className="inline-flex items-center gap-2 rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-medium text-muted">
+              <span className="h-2 w-2 shrink-0 rounded-full bg-muted" aria-hidden="true" />
+              <span>Reconnecting…</span>
+            </div>
+          )}
+        </div>
+
         {/* Main 2-column layout */}
-        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[1fr_340px]">
+        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
           <SeatMap
             layout={show.screen.layout}
             tiers={show.tiers}
@@ -315,11 +404,12 @@ export default function SeatSelectionPage() {
             heldSet={heldSet}
             selectedSet={selectedSet}
             shakingSet={shakingSet}
+            fadingSet={fadingSeats}
             onToggleSeat={handleToggleSeat}
           />
 
-          {/* Right panel: Summary / Active Hold / Expired */}
-          <aside className="lg:sticky lg:top-6">
+          {/* Right panel: Summary / Active Hold / Expired + live feed */}
+          <aside className="flex flex-col gap-4 lg:sticky lg:top-6">
             {isExpired ? (
               <Card radius="lg" className="flex flex-col gap-4 p-6">
                 <DotHeading as="h2" tone="red" className="text-2xl">
@@ -441,6 +531,43 @@ export default function SeatSelectionPage() {
                 </div>
               </Card>
             )}
+
+            {/* Dashed live feed box matching docs/design/Seat selection · dark.png */}
+            <div
+              data-testid="live-feed"
+              className="rounded-[20px] border border-dashed border-line-strong bg-surface/60 p-4 font-mono text-[11px]"
+            >
+              <div className="mb-2.5 flex items-center justify-between text-muted">
+                <span className="uppercase tracking-[0.14em]">live feed</span>
+                <span className={connected ? 'text-green' : 'text-muted'}>
+                  {connected ? 'ws' : 'polling'}
+                </span>
+              </div>
+              {feed.length === 0 ? (
+                <p className="text-muted">Waiting for live seat activity…</p>
+              ) : (
+                <ul className="flex flex-col gap-1.5" aria-label="Live seat activity">
+                  {feed.map((entry) => (
+                    <li key={entry.id} className="flex items-baseline gap-2.5 text-muted">
+                      <span className="shrink-0 tabular-nums">{formatLocalFeedTime(entry.at)}</span>
+                      <span
+                        className={[
+                          'shrink-0 font-semibold',
+                          entry.type === 'seat.locked'
+                            ? 'text-amber'
+                            : entry.type === 'seat.booked'
+                              ? 'text-green'
+                              : 'text-cyan',
+                        ].join(' ')}
+                      >
+                        {entry.type}
+                      </span>
+                      <span className="truncate text-text">{entry.seats.join(' ')}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </aside>
         </div>
       </div>

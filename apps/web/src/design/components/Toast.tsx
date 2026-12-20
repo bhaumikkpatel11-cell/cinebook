@@ -24,7 +24,7 @@ export const useToastStore = create<ToastStore>((set) => ({
     set((s) => ({ items: [...s.items, { id, message, tone }] }));
     window.setTimeout(() => {
       set((s) => ({ items: s.items.filter((item) => item.id !== id) }));
-    }, 4500);
+    }, 4000);
   },
   dismiss(id) {
     set((s) => ({ items: s.items.filter((item) => item.id !== id) }));
@@ -44,7 +44,10 @@ export function ToastViewport() {
   if (items.length === 0) return null;
 
   return (
-    <div aria-live="polite" className="fixed bottom-5 right-5 z-50 flex max-w-sm flex-col gap-2">
+    <div
+      aria-live="polite"
+      className="fixed left-4 right-4 top-4 z-50 flex flex-col gap-2 sm:bottom-5 sm:left-auto sm:right-5 sm:top-auto sm:w-full sm:max-w-sm"
+    >
       {items.map((item) => (
         <div
           key={item.id}

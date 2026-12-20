@@ -46,7 +46,7 @@ services:
       REDIS_URL: redis://redis:6379
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev-internal-token-change-me}
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-webhook-secret-change-me}
-      BOOKING_URL: http://booking-1:4003
+      BOOKING_URL: http://booking-1:4003,http://booking-2:4003,http://booking-3:4003
       PROVIDER_URL: http://mock-payment-provider:4005
       SELF_WEBHOOK_URL: http://payment-service:4004/webhooks/provider
       EVENTS_ENABLED: 'true'

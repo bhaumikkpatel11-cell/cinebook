@@ -14,6 +14,7 @@ export interface SeatMapProps {
   heldSet: ReadonlySet<string>;
   selectedSet: ReadonlySet<string>;
   shakingSet?: ReadonlySet<string>;
+  fadingSet?: ReadonlySet<string>;
   onToggleSeat: (code: string) => void;
   /** Optional render counter hook for performance tests. */
   onSeatRender?: (code: string) => void;
@@ -25,6 +26,7 @@ interface SeatCellProps {
   state: SeatState;
   tabIndex: number;
   shaking: boolean;
+  fading: boolean;
   onToggle: (code: string) => void;
   onFocusCode: (code: string) => void;
   onKeyDownCell: (code: string, key: string, e: React.KeyboardEvent) => void;
@@ -38,6 +40,7 @@ const SeatCell = memo(function SeatCell({
   state,
   tabIndex,
   shaking,
+  fading,
   onToggle,
   onFocusCode,
   onKeyDownCell,
@@ -67,8 +70,10 @@ const SeatCell = memo(function SeatCell({
     );
   }
 
-  const wrapperClass =
-    'inline-flex rounded-[11px_11px_8px_8px] focus-visible:outline-2 focus-visible:outline-cyan focus-visible:outline-offset-2';
+  const wrapperClass = [
+    'inline-flex rounded-[11px_11px_8px_8px] transition-opacity duration-500 ease-out focus-visible:outline-2 focus-visible:outline-cyan focus-visible:outline-offset-2',
+    fading ? 'opacity-65' : 'opacity-100',
+  ].join(' ');
 
   const seatNode = (
     <Seat code={code} pricePaise={pricePaise} state={state} onToggle={handleToggle} />
@@ -126,6 +131,7 @@ export function SeatMap({
   heldSet,
   selectedSet,
   shakingSet = EMPTY_SET,
+  fadingSet = EMPTY_SET,
   onToggleSeat,
   onSeatRender,
 }: SeatMapProps) {
@@ -292,7 +298,7 @@ export function SeatMap({
   let prevTierName = '';
 
   return (
-    <div className="flex flex-col gap-6 rounded-[28px] border border-line bg-surface p-4 sm:p-7">
+    <div className="flex min-w-0 flex-col gap-6 rounded-[28px] border border-line bg-surface p-4 sm:p-7">
       {/* Curved dotted screen arc */}
       <div className="flex flex-col items-center gap-2 pt-1">
         <svg
@@ -362,6 +368,7 @@ export function SeatMap({
                           state={state}
                           tabIndex={code === focusedCode ? 0 : -1}
                           shaking={shakingSet.has(code)}
+                          fading={fadingSet.has(code)}
                           onToggle={handleToggleStable}
                           onFocusCode={handleFocusCode}
                           onKeyDownCell={handleKeyDownCell}

@@ -1,5 +1,5 @@
 import http from 'node:http';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { httpClient } from './client.js';
 
@@ -55,5 +55,36 @@ describe('httpClient failover (Part 0.2)', () => {
     expect(counts.two ?? 0).toBe(0);
     expect(counts.one).toBe(6);
     expect(counts.three).toBe(6);
+  });
+
+  it('fails over GET requests when an upstream accepts the connection and never responds (timeout)', async () => {
+    const hungSockets = new Set<Socket>();
+    const hungServer = http.createServer(() => {
+      // Intentionally accept and never reply.
+    });
+    hungServer.on('connection', (sock) => {
+      hungSockets.add(sock);
+      sock.on('close', () => hungSockets.delete(sock));
+    });
+    await new Promise<void>((resolve) => hungServer.listen(0, '127.0.0.1', resolve));
+    const hungAddr = hungServer.address() as AddressInfo;
+    const hungUrl = `http://127.0.0.1:${hungAddr.port}`;
+
+    try {
+      const client = httpClient({
+        baseUrl: `${hungUrl},${s1.url}`,
+        timeoutMs: 150,
+        maxRetries: 0,
+      });
+
+      const res = await client.get<{ servedBy: string }>('/ping');
+      expect(res.servedBy).toBe('one');
+
+      // Non-GET must NOT fail over on timeout (could duplicate side effects).
+      await expect(client.post('/mutate', { x: 1 })).rejects.toThrow();
+    } finally {
+      for (const s of hungSockets) s.destroy();
+      await closeServer(hungServer);
+    }
   });
 });

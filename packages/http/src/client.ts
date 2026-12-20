@@ -45,6 +45,18 @@ const CONNECT_FAILOVER_CODES = new Set([
   'ECONNRESET',
 ]);
 
+function isTimeoutError(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false;
+  const name = (err as { name?: unknown }).name;
+  return name === 'TimeoutError' || name === 'AbortError';
+}
+
+function isFailoverEligible(err: unknown, isIdempotentGet: boolean): boolean {
+  if (isConnectError(err)) return true;
+  if (isIdempotentGet && isTimeoutError(err)) return true;
+  return false;
+}
+
 function isConnectError(err: unknown): boolean {
   if (typeof err !== 'object' || err === null) return false;
   const directCode = (err as { code?: unknown }).code;
@@ -126,7 +138,7 @@ export function httpClient(options: HttpClientOptions) {
           break;
         } catch (err) {
           connectErr = err;
-          if (isConnectError(err) && offset < baseUrls.length - 1) {
+          if (isFailoverEligible(err, upperMethod === 'GET') && offset < baseUrls.length - 1) {
             continue;
           }
           break;

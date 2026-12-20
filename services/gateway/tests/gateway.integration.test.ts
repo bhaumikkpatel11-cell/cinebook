@@ -2,7 +2,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import net from 'node:net';
 import path from 'node:path';
-import { Writable } from 'node:stream';
+import { Writable, type Duplex } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { createAuthApp } from '@cinebook/auth-service/app';
 import { createJwtSigner, generateEs256KeyEnv } from '@cinebook/auth-service/jwt';
@@ -351,6 +351,136 @@ describe('@cinebook/gateway integration', () => {
         new Promise<void>((resolve) => f2.server.close(() => resolve())),
         new Promise<void>((resolve) => f3.server.close(() => resolve())),
       ]);
+    }
+  });
+
+  it('10. proxies WebSocket upgrades through ws:true route, forwards x-request-id, strips spoofed headers, and skips stopped upstream', async () => {
+    const startWsEcho = async (id: string) => {
+      const seenHeaders: Array<http.IncomingHttpHeaders> = [];
+      const sockets = new Set<Duplex>();
+      const server = http.createServer((_req, res) => {
+        res.writeHead(404);
+        res.end();
+      });
+      server.on('upgrade', (req, socket) => {
+        sockets.add(socket);
+        socket.on('close', () => sockets.delete(socket));
+        seenHeaders.push(req.headers);
+        socket.write(
+          'HTTP/1.1 101 Switching Protocols\r\n' +
+            'Upgrade: websocket\r\n' +
+            'Connection: Upgrade\r\n' +
+            `X-Served-By: ${id}\r\n` +
+            '\r\n',
+        );
+        socket.on('data', (chunk) => {
+          // Echo broadcast back to client.
+          socket.write(`echo:${id}:${chunk.toString('utf8')}`);
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address() as AddressInfo;
+      return {
+        server,
+        port,
+        url: `http://127.0.0.1:${port}`,
+        seenHeaders,
+        destroyAll: () => {
+          for (const s of sockets) s.destroy();
+        },
+      };
+    };
+
+    const dead = await startWsEcho('ws-dead');
+    const live = await startWsEcho('ws-live');
+    await new Promise<void>((resolve) => dead.server.close(() => resolve()));
+
+    const wsRoutes = compileRoutes(
+      [
+        {
+          method: '*',
+          path: '/socket.io',
+          prefix: true,
+          ws: true,
+          auth: 'public',
+          target: 'SERVICE_REALTIME_URL',
+        },
+      ],
+      { SERVICE_REALTIME_URL: `${dead.url},${live.url}` },
+    );
+
+    const gwLogs = captureLogger('gateway-ws');
+    const wsApp = createGatewayApp({
+      logger: gwLogs.logger,
+      redis: gatewayRedis,
+      routes: wsRoutes,
+      internalToken: INTERNAL_TOKEN,
+      jwtVerifier: createJwtVerifier({
+        jwksUrl: `${authUrl}/internal/jwks.json`,
+        issuer: 'cinebook-auth',
+        audience: 'cinebook',
+      }),
+      rateLimiter: createRedisRateLimiter(gatewayRedis, gwLogs.logger),
+      webOrigins: ['http://localhost:5173'],
+      trustProxy: 1,
+    });
+
+    const gwServer = await new Promise<http.Server>((resolve) => {
+      const s = wsApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const gwPort = (gwServer.address() as AddressInfo).port;
+    const gwSockets = new Set<Duplex>();
+    gwServer.on('connection', (sock) => {
+      gwSockets.add(sock);
+      sock.on('close', () => gwSockets.delete(sock));
+    });
+
+    try {
+      const received = await new Promise<string>((resolve, reject) => {
+        const req = http.request({
+          hostname: '127.0.0.1',
+          port: gwPort,
+          path: '/socket.io/?EIO=4&transport=websocket',
+          method: 'GET',
+          headers: {
+            Connection: 'Upgrade',
+            Upgrade: 'websocket',
+            'x-request-id': 'ws-trace-123',
+            'x-user-id': 'spoofed-user',
+            'x-user-role': 'ADMIN',
+          },
+        });
+        req.on('upgrade', (res, socket) => {
+          try {
+            expect(res.headers['x-served-by']).toBe('ws-live');
+            expect(res.headers['x-request-id']).toBe('ws-trace-123');
+            socket.once('data', (chunk) => {
+              socket.destroy();
+              resolve(chunk.toString('utf8'));
+            });
+            socket.once('error', reject);
+            socket.write('hello-room');
+          } catch (err) {
+            socket.destroy();
+            reject(err);
+          }
+        });
+        req.on('error', reject);
+        req.on('response', (res) => {
+          reject(new Error(`Unexpected HTTP status ${res.statusCode}`));
+        });
+        req.end();
+      });
+
+      expect(received).toBe('echo:ws-live:hello-room');
+      expect(live.seenHeaders[0]?.['x-request-id']).toBe('ws-trace-123');
+      expect(live.seenHeaders[0]?.['x-user-id']).toBeUndefined();
+      expect(live.seenHeaders[0]?.['x-user-role']).toBeUndefined();
+    } finally {
+      for (const s of gwSockets) s.destroy();
+      live.destroyAll();
+      await new Promise<void>((resolve) => gwServer.close(() => resolve()));
+      await new Promise<void>((resolve) => live.server.close(() => resolve()));
     }
   });
 

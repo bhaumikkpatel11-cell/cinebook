@@ -95,6 +95,9 @@ Caddy ──► gateway :8080  (JWT check, rate limit, request-id, routing, sock
 | mock-payment-provider | 4005 | — (in-memory) |
 | notification-service | 4006 | `cinebook_notification` |
 | mailpit (dev inbox UI / SMTP) | 8025 / 1025 | — |
+| realtime-service (×2) | 4007 | — (Redis only) |
+| booking-worker (×2, same image as booking, `ROLE=worker`) | — | `cinebook_booking` |
+| payment-worker (same image as payment, `ROLE=worker`) | — | `cinebook_payment` |
 | postgres | 5432 | |
 | redis | 6379 | |
 
@@ -146,7 +149,7 @@ cinebook/
 | Env vars | each service has its own `.env.example` |
 | CI | `.github/workflows/ci.yml` runs Turborepo across the whole workspace, so new packages are picked up automatically |
 | Docs | add new files in `docs/adr/`; never edit spec or phase files |
-| `pnpm-lock.yaml` | the one exception: it is generated, so any phase may update it, but only by running `pnpm add`/`pnpm install`, never by hand |
+| `pnpm-lock.yaml` and dependency lists | generated: any phase may run `pnpm add`/`pnpm remove` on a package it works in, which updates that package's `dependencies`/`devDependencies` and the lockfile. Never hand-edit other fields of an earlier phase's `package.json` |
 
 ---
 
@@ -291,9 +294,13 @@ Consumer groups, `XREADGROUP` with `BLOCK`, `XACK` after commit, `XAUTOCLAIM`
 for stuck messages, dead-letter stream `stream:dlq` after 5 failed attempts.
 
 ## 9. Realtime
-Socket.IO room per show: `show:{showId}`. Server events: `seat.locked`,
-`seat.released`, `seat.booked` with `{ showId, seats: string[] }`.
-On reconnect the client refetches `/api/shows/:id/seats` because events may be missed.
+**realtime-service** (Socket.IO 4, `@socket.io/redis-adapter`, 2 instances) consumes `stream:booking`
+in one consumer group and broadcasts through the Redis adapter, so every instance's clients get every event.
+Clients connect through the gateway at `/socket.io` with **WebSocket transport only** (no sticky sessions needed).
+Room per show: `show:{showId}` (join with `{ showId }`). Server events:
+`seat.locked`, `seat.released`, `seat.booked` with `{ showId, seats: string[], at }`, and
+`show.viewers` with `{ showId, count }` (real number of connected viewers across all instances).
+On reconnect the client refetches `/api/shows/:id/seats` because events may be missed; while disconnected it falls back to polling.
 
 ---
 

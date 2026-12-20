@@ -23,6 +23,7 @@ import express, {
   type Response,
 } from 'express';
 import { z } from 'zod';
+import { createPaymentAdminRouter } from './admin/router.js';
 import { createPaymentIdempotencyMiddleware } from './middleware/idempotency.js';
 import type { PaymentService } from './services/payment.service.js';
 import { verifyWebhookSignature } from './webhooks/signature.js';
@@ -88,6 +89,7 @@ export function createPaymentApp(options: {
 
       // JSON parser and internal auth trust for all remaining routes.
       app.use(express.json({ limit: '100kb' }));
+      app.use(createPaymentAdminRouter({ pool, redis, internalToken }));
       app.use(trustInternal(internalToken));
 
       const idempotency = createPaymentIdempotencyMiddleware(pool);

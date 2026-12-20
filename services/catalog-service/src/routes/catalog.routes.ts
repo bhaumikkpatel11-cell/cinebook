@@ -43,7 +43,9 @@ export function registerCatalogRoutes(
   app: Express,
   options: { catalogService: CatalogService; internalToken: string },
 ): void {
-  const controller = createCatalogController(options.catalogService);
+  const controller = createCatalogController(options.catalogService, {
+    internalToken: options.internalToken,
+  });
   const adminAuth = [trustInternal(options.internalToken), requireRole('ADMIN')];
 
   // Public read endpoints.
@@ -64,6 +66,11 @@ export function registerCatalogRoutes(
     validate({ params: idParams }),
     controller.getInternalShow,
   );
+
+  // Admin read listings.
+  app.get('/admin/shows', ...adminAuth, controller.listAdminShows);
+  app.get('/admin/movies', ...adminAuth, controller.listAdminMovies);
+  app.get('/admin/theaters', ...adminAuth, controller.listAdminTheaters);
 
   // Admin CRUD endpoints (optimistic locking via version).
   app.post(

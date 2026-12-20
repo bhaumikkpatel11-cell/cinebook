@@ -12,6 +12,59 @@ import { useSeatSelectionStore } from '@/lib/hold/selection';
 import { useHoldStore } from '@/lib/hold/store';
 import SeatSelectionPage from './SeatSelectionPage';
 
+type Handler = (...args: unknown[]) => void;
+const fakeSocketState = vi.hoisted(() => {
+  const listeners = new Map<string, Set<Handler>>();
+  const emitted: Array<{ event: string; payload: unknown }> = [];
+  const socket = {
+    connected: false,
+    on(event: string, fn: Handler) {
+      const set = listeners.get(event) ?? new Set<Handler>();
+      set.add(fn);
+      listeners.set(event, set);
+      return socket;
+    },
+    off(event: string, fn: Handler) {
+      listeners.get(event)?.delete(fn);
+      return socket;
+    },
+    emit(event: string, payload?: unknown) {
+      emitted.push({ event, payload });
+      return socket;
+    },
+    disconnect() {
+      socket.connected = false;
+      return socket;
+    },
+    connect() {
+      socket.connected = true;
+      return socket;
+    },
+  };
+  return {
+    socket,
+    listeners,
+    emitted,
+    trigger(event: string, ...args: unknown[]) {
+      if (event === 'connect') socket.connected = true;
+      if (event === 'disconnect') socket.connected = false;
+      for (const fn of listeners.get(event) ?? []) {
+        fn(...args);
+      }
+    },
+    reset() {
+      socket.connected = false;
+      listeners.clear();
+      emitted.length = 0;
+    },
+  };
+});
+
+vi.mock('@/lib/realtime/socket', () => ({
+  getRealtimeSocket: () => fakeSocketState.socket,
+  disconnectRealtimeSocket: () => fakeSocketState.socket.disconnect(),
+}));
+
 const SHOW_ID = '01960d8a-7f5b-7000-8000-000000000050';
 const BOOKING_ID = '01960d8a-7f5b-7000-8000-000000000060';
 const EXISTING_ID = '01960d8a-7f5b-7000-8000-000000000061';
@@ -185,6 +238,7 @@ describe('SeatSelectionPage', () => {
     netErrOnce = true;
     capturedKeys.length = 0;
     deletedBookingId = null;
+    fakeSocketState.reset();
     useSeatSelectionStore.setState({ byShow: {} });
     useHoldStore.setState({ byShow: {}, expiredByShow: {} });
     useToastStore.setState({ items: [] });
@@ -323,5 +377,90 @@ describe('SeatSelectionPage', () => {
     expect(router.state.location.pathname).toBe('/login');
     expect(router.state.location.search).toContain(encodeURIComponent(`/shows/${SHOW_ID}/seats`));
     expect(useSeatSelectionStore.getState().byShow[SHOW_ID]).toEqual(['A3']);
+  });
+
+  it('13. applies seat.locked/released/booked and deselects a selected seat locked by someone else with toast', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    expect(await screen.findByText('Monsoon Protocol')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Seat A5,/i }));
+    expect(useSeatSelectionStore.getState().byShow[SHOW_ID]).toEqual(['A5']);
+
+    await act(async () => {
+      fakeSocketState.trigger('seat.locked', {
+        showId: SHOW_ID,
+        seats: ['A5', 'A6'],
+        at: '2026-12-20T12:30:00.000Z',
+      });
+    });
+
+    expect(await screen.findByText(/A5 just taken/i)).toBeInTheDocument();
+    expect(useSeatSelectionStore.getState().byShow[SHOW_ID] ?? []).not.toContain('A5');
+    expect(screen.getByRole('button', { name: /Seat A6,.*held/i })).toBeDisabled();
+
+    await act(async () => {
+      fakeSocketState.trigger('seat.booked', {
+        showId: SHOW_ID,
+        seats: ['A6'],
+        at: '2026-12-20T12:30:05.000Z',
+      });
+    });
+    expect(screen.getByRole('button', { name: /Seat A6,.*sold/i })).toBeDisabled();
+
+    await act(async () => {
+      fakeSocketState.trigger('seat.released', {
+        showId: SHOW_ID,
+        seats: ['A6'],
+        at: '2026-12-20T12:30:10.000Z',
+      });
+    });
+    expect(screen.getByRole('button', { name: /Seat A6,.*available/i })).not.toBeDisabled();
+  });
+
+  it('14. shows viewer count badge, Reconnecting… on disconnect, and refetches on reconnect', async () => {
+    renderPage();
+    expect(await screen.findByText('Monsoon Protocol')).toBeInTheDocument();
+    expect(screen.getAllByText('Reconnecting…').length).toBeGreaterThan(0);
+
+    await act(async () => {
+      fakeSocketState.trigger('connect');
+      fakeSocketState.trigger('show.viewers', { showId: SHOW_ID, count: 2 });
+    });
+    expect(screen.getAllByText('Live · 2 people on this show').length).toBeGreaterThan(0);
+
+    const beforeDisconnectRefetch = seatMapRefetchCount;
+    await act(async () => {
+      fakeSocketState.trigger('disconnect');
+    });
+    expect(screen.getAllByText('Reconnecting…').length).toBeGreaterThan(0);
+
+    await act(async () => {
+      fakeSocketState.trigger('connect');
+    });
+    await waitFor(() => expect(seatMapRefetchCount).toBeGreaterThan(beforeDisconnectRefetch));
+  });
+
+  it('15. live feed keeps the last 5 events newest first', async () => {
+    renderPage();
+    expect(await screen.findByText('Monsoon Protocol')).toBeInTheDocument();
+
+    await act(async () => {
+      for (let i = 1; i <= 7; i++) {
+        fakeSocketState.trigger('seat.locked', {
+          showId: SHOW_ID,
+          seats: [`B${i}`],
+          at: `2026-12-20T12:30:0${i}.000Z`,
+        });
+      }
+    });
+
+    const feed = screen.getByTestId('live-feed');
+    const rows = Array.from(feed.querySelectorAll('li'));
+    expect(rows).toHaveLength(5);
+    expect(rows[0]!.textContent).toContain('B7');
+    expect(rows[4]!.textContent).toContain('B3');
+    expect(feed.textContent).not.toContain('B2');
+    expect(feed.textContent).not.toContain('B1');
   });
 });

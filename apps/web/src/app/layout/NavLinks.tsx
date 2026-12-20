@@ -11,7 +11,7 @@ export function NavLinks({ items }: { items: NavItem[] }) {
   });
 
   return (
-    <nav aria-label="Primary" className="flex flex-wrap items-center gap-1 sm:gap-2">
+    <nav aria-label="Primary" className="hidden items-center gap-1 sm:flex sm:gap-2">
       {visible.map((item) => (
         <NavLink
           key={item.to}
@@ -19,7 +19,7 @@ export function NavLinks({ items }: { items: NavItem[] }) {
           end={item.to === '/'}
           className={({ isActive }) =>
             [
-              'inline-flex min-h-11 items-center rounded-full px-3 text-sm font-medium transition',
+              'inline-flex min-h-11 items-center whitespace-nowrap rounded-full px-3 text-sm font-medium transition',
               isActive ? 'text-text font-semibold' : 'text-muted hover:text-text',
             ].join(' ')
           }

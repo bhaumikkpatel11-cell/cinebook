@@ -1,0 +1,185 @@
+x-realtime-common: &realtime-common
+  profiles: ['app']
+  build:
+    context: ../..
+    dockerfile: services/realtime-service/Dockerfile
+  image: cinebook-realtime-service:latest
+  env_file:
+    - path: ../../services/realtime-service/.env
+      required: false
+  environment: &realtime-env
+    NODE_ENV: production
+    PORT: '4007'
+    REDIS_URL: redis://redis:6379
+    AUTH_JWKS_URL: http://auth-service:4001/.well-known/jwks.json
+    JWT_ISSUER: ${JWT_ISSUER:-cinebook-auth}
+    JWT_AUDIENCE: ${JWT_AUDIENCE:-cinebook-api}
+    WEB_ORIGINS: ${WEB_ORIGINS:-http://localhost:5173,http://localhost:3000}
+    MAX_CONNECTIONS: ${REALTIME_MAX_CONNECTIONS:-2000}
+    EVENTS_PER_SEC: ${REALTIME_EVENTS_PER_SEC:-20}
+  depends_on:
+    redis:
+      condition: service_healthy
+    auth-service:
+      condition: service_healthy
+  healthcheck:
+    test:
+      [
+        'CMD',
+        'node',
+        '-e',
+        "fetch('http://127.0.0.1:4007/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+      ]
+    interval: 5s
+    timeout: 3s
+    retries: 10
+    start_period: 10s
+  networks:
+    - cinebook
+
+x-booking-worker-common: &booking-worker-common
+  profiles: ['app']
+  build:
+    context: ../..
+    dockerfile: services/booking-service/Dockerfile
+  image: cinebook-booking-service:latest
+  env_file:
+    - path: ../../services/booking-service/.env
+      required: false
+  environment: &booking-worker-env
+    NODE_ENV: production
+    PORT: '4003'
+    ROLE: worker
+    DATABASE_URL: postgresql://cinebook_booking:${BOOKING_DB_PASSWORD:-cinebook_booking_dev}@postgres:5432/cinebook_booking
+    REDIS_URL: redis://redis:6379
+    INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev-internal-token-change-me}
+    CATALOG_URL: http://catalog-service:4002
+    HOLD_TTL_SEC: ${HOLD_TTL_SEC:-300}
+    REDIS_LOCK_TIMEOUT_MS: ${REDIS_LOCK_TIMEOUT_MS:-200}
+    EVENTS_ENABLED: ${EVENTS_ENABLED:-true}
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+    booking-1:
+      condition: service_healthy
+  healthcheck:
+    test:
+      [
+        'CMD',
+        'node',
+        '-e',
+        "fetch('http://127.0.0.1:4003/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+      ]
+    interval: 5s
+    timeout: 3s
+    retries: 10
+    start_period: 15s
+  networks:
+    - cinebook
+
+services:
+  realtime-1:
+    <<: *realtime-common
+    environment:
+      <<: *realtime-env
+      INSTANCE_ID: realtime-1
+
+  realtime-2:
+    <<: *realtime-common
+    environment:
+      <<: *realtime-env
+      INSTANCE_ID: realtime-2
+
+  # Explicitly pin API containers to ROLE=api now that worker roles exist.
+  booking-1:
+    environment:
+      ROLE: api
+      DEMO_TARGET_URLS: http://booking-1:4003,http://booking-2:4003,http://booking-3:4003
+
+  booking-2:
+    environment:
+      ROLE: api
+      DEMO_TARGET_URLS: http://booking-1:4003,http://booking-2:4003,http://booking-3:4003
+
+  booking-3:
+    environment:
+      ROLE: api
+      DEMO_TARGET_URLS: http://booking-1:4003,http://booking-2:4003,http://booking-3:4003
+
+  catalog-service:
+    environment:
+      BOOKING_URL: http://booking-1:4003,http://booking-2:4003,http://booking-3:4003
+
+  payment-service:
+    environment:
+      ROLE: api
+
+  booking-worker-1:
+    <<: *booking-worker-common
+    environment:
+      <<: *booking-worker-env
+      INSTANCE_ID: booking-worker-1
+
+  booking-worker-2:
+    <<: *booking-worker-common
+    environment:
+      <<: *booking-worker-env
+      INSTANCE_ID: booking-worker-2
+
+  payment-worker:
+    profiles: ['app']
+    build:
+      context: ../..
+      dockerfile: services/payment-service/Dockerfile
+    image: cinebook-payment-service:latest
+    env_file:
+      - path: ../../services/payment-service/.env
+        required: false
+    environment:
+      NODE_ENV: production
+      PORT: '4004'
+      ROLE: worker
+      INSTANCE_ID: payment-worker-1
+      DATABASE_URL: postgresql://cinebook_payment:${PAYMENT_DB_PASSWORD:-cinebook_payment_dev}@postgres:5432/cinebook_payment
+      REDIS_URL: redis://redis:6379
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev-internal-token-change-me}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-webhook-secret-change-me}
+      BOOKING_URL: http://booking-1:4003,http://booking-2:4003,http://booking-3:4003
+      PROVIDER_URL: http://mock-payment-provider:4005
+      SELF_WEBHOOK_URL: http://payment-service:4004/webhooks/provider
+      EVENTS_ENABLED: ${EVENTS_ENABLED:-true}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mock-payment-provider:
+        condition: service_healthy
+      payment-service:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:4004/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+    networks:
+      - cinebook
+
+  gateway:
+    environment:
+      SERVICE_REALTIME_URL: http://realtime-1:4007,http://realtime-2:4007
+      ADMIN_WORKER_HEALTH_URLS: booking-worker=http://booking-worker-1:4003,http://booking-worker-2:4003;payment-worker=http://payment-worker:4004
+    depends_on:
+      realtime-1:
+        condition: service_healthy
+      realtime-2:
+        condition: service_healthy

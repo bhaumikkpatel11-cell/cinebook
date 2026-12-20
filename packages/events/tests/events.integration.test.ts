@@ -288,4 +288,38 @@ describe('@cinebook/events integration', () => {
     await consumer.stop();
     expect(finished).toBe(true);
   });
+
+  it('6. inbox-less mode (no pool) runs handler without processed_events dedupe and acks', async () => {
+    const stream = 'stream:test-6';
+    const ev = makeHeldEvent(uuidv7());
+    // Push the exact same event twice; without a DB pool both deliveries run and ack.
+    await redis.xadd(stream, '*', 'event', JSON.stringify(ev));
+    await redis.xadd(stream, '*', 'event', JSON.stringify(ev));
+
+    const seen: string[] = [];
+    const consumer = createConsumer({
+      redis,
+      stream,
+      group: 'g-stateless',
+      consumer: 'c1',
+      logger,
+      blockMs: 300,
+      handlers: {
+        'booking.held': async (event) => {
+          seen.push(event.eventId);
+        },
+      },
+    });
+
+    await consumer.start();
+    try {
+      await waitFor(async () => {
+        const p = (await redis.xpending(stream, 'g-stateless')) as [number];
+        return seen.length === 2 && Number(p[0]) === 0;
+      });
+      expect(seen).toEqual([ev.eventId, ev.eventId]);
+    } finally {
+      await consumer.stop();
+    }
+  });
 });

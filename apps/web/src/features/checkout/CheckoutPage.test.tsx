@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { ToastViewport, useToastStore } from '@/design/components';
 import { createQueryClient } from '@/lib/api/queryClient';
 import { useAuthStore } from '@/lib/auth/store';
+import { useHoldStore } from '@/lib/hold/store';
 import CheckoutPage from './CheckoutPage';
 
 const BOOKING_ID = '01960d8a-7f5b-7000-8000-000000000101';
@@ -280,5 +281,62 @@ describe('CheckoutPage', () => {
     bookingStatus = 'CONFIRMED';
     renderCheckout();
     expect(await screen.findByTestId('ticket-route')).toBeInTheDocument();
+  });
+
+  it('16. lost scenario shows Recovering via reconciliation after 30s and keeps polling until 120s', async () => {
+    renderCheckout();
+    expect(await screen.findByText('CHECKOUT')).toBeInTheDocument();
+
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole('radio', { name: /Lost confirmation/i }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Pay ₹640/i }));
+      await Promise.resolve();
+    });
+    expect(screen.getByText('PROCESSING PAYMENT')).toBeInTheDocument();
+    expect(screen.queryByText('Recovering via reconciliation…')).not.toBeInTheDocument();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31_000);
+    });
+    expect(screen.getByText('Recovering via reconciliation…')).toBeInTheDocument();
+
+    // Still polling well past 45s default timeout.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(screen.getByText('PROCESSING PAYMENT')).toBeInTheDocument();
+    expect(screen.queryByText(/STILL WAITING FOR THE BANK/i)).not.toBeInTheDocument();
+
+    // Stops at 120s.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(62_000);
+    });
+    expect(screen.getByText('STILL WAITING FOR THE BANK')).toBeInTheDocument();
+  });
+
+  it('17. clears stored active hold when checkout ends declined', async () => {
+    useHoldStore.getState().setHold({
+      bookingId: BOOKING_ID,
+      showId: SHOW_ID,
+      seats: [{ code: 'F7', tier: 'PRIME', pricePaise: 32000 }],
+      totalPaise: 32000,
+      expiresAt: new Date(Date.now() + 200_000).toISOString(),
+      serverNow: new Date().toISOString(),
+    });
+    expect(useHoldStore.getState().byShow[SHOW_ID]).toBeDefined();
+
+    const user = userEvent.setup();
+    renderCheckout();
+    await screen.findByText('CHECKOUT');
+
+    await user.click(screen.getByRole('radio', { name: /Card declined/i }));
+    await user.click(screen.getByRole('button', { name: /Pay ₹640/i }));
+    await screen.findByText('PROCESSING PAYMENT');
+
+    bookingStatus = 'FAILED';
+    paymentStatus = 'FAILED';
+    expect(await screen.findByText('PAYMENT DECLINED', {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(useHoldStore.getState().byShow[SHOW_ID]).toBeUndefined();
   });
 });

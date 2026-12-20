@@ -539,6 +539,67 @@ describe('@cinebook/catalog-service integration', () => {
     }
   });
 
+  it('16. Phase 10: serves admin list endpoints and guards DELETE /admin/shows/:id with SHOW_HAS_BOOKINGS', async () => {
+    const { gen } = await seedFullFallback();
+    expect(gen.created).toBeGreaterThan(0);
+
+    const adminHeaders = {
+      'x-internal-token': INTERNAL_TOKEN,
+      'x-user-id': '01960d8a-7f5b-7000-8000-000000000099',
+      'x-user-role': 'ADMIN',
+    };
+
+    const theatersRes = await request(app).get('/admin/theaters').set(adminHeaders);
+    expect(theatersRes.status).toBe(200);
+    expect(theatersRes.body.items.length).toBeGreaterThan(0);
+    expect(theatersRes.body.items[0].screens.length).toBeGreaterThan(0);
+
+    const moviesRes = await request(app).get('/admin/movies').set(adminHeaders);
+    expect(moviesRes.status).toBe(200);
+    expect(moviesRes.body.items.length).toBeGreaterThan(0);
+
+    const showsRes = await request(app).get('/admin/shows?limit=10').set(adminHeaders);
+    expect(showsRes.status).toBe(200);
+    expect(showsRes.body.items.length).toBeGreaterThan(0);
+    const targetShow = showsRes.body.items[0] as { id: string; version: number };
+
+    // Spin up a fake booking-service returning confirmed=1 for active-count check.
+    const fakeBooking = http.createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ confirmed: 1, pending: 0 }));
+    });
+    await new Promise<void>((resolve) => fakeBooking.listen(0, '127.0.0.1', resolve));
+    const fakePort = (fakeBooking.address() as AddressInfo).port;
+    const prevBookingUrl = process.env.BOOKING_URL;
+    process.env.BOOKING_URL = `http://127.0.0.1:${fakePort}`;
+
+    try {
+      const localRepo = createCatalogRepository(testDb.pool, 'https://image.tmdb.org/t/p');
+      const guardedApp = createCatalogApp({
+        logger,
+        pool: testDb.pool,
+        redis,
+        catalogService: createCatalogService({ repo: localRepo, cache }),
+        internalToken: INTERNAL_TOKEN,
+      });
+
+      const cancelRes = await request(guardedApp)
+        .delete(`/admin/shows/${targetShow.id}`)
+        .set(adminHeaders)
+        .send({ version: targetShow.version });
+
+      expect(cancelRes.status).toBe(409);
+      expect(cancelRes.body.error.code).toBe('SHOW_HAS_BOOKINGS');
+    } finally {
+      if (prevBookingUrl === undefined) {
+        delete process.env.BOOKING_URL;
+      } else {
+        process.env.BOOKING_URL = prevBookingUrl;
+      }
+      await new Promise<void>((resolve) => fakeBooking.close(() => resolve()));
+    }
+  });
+
   it('10. serves /movies from Postgres when Redis is stopped (fail open)', async () => {
     await seedFullFallback();
     redisStopped = true;

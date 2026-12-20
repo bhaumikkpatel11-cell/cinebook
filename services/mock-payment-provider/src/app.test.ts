@@ -60,6 +60,15 @@ describe('mock-payment-provider', () => {
       expect(downRes.status).toBe(503);
 
       expect(signWebhookBody('secret', '{}', 100)).toMatch(/^t=100,v1=[0-9a-f]{64}$/);
+
+      const lookup = await request(provider.app).get('/v1/intents?reference=pay-1');
+      expect(lookup.status).toBe(200);
+      expect(lookup.body.items).toHaveLength(1);
+      expect(lookup.body.items[0].id).toBe(first.body.id);
+
+      const missing = await request(provider.app).get('/v1/intents?reference=does-not-exist');
+      expect(missing.status).toBe(200);
+      expect(missing.body.items).toEqual([]);
     } finally {
       provider.clearTimers();
     }

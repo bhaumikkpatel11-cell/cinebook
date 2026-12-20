@@ -39,11 +39,14 @@ const EMPTY_COPY: Record<MyBookingsFilter, { title: string; description: string 
   },
 };
 
-function rowAmountLabel(item: MyBookingItem): string {
-  if (item.status === 'CANCELLED') {
+function rowAmountLabel(
+  item: MyBookingItem,
+  displayStatus: MyBookingItem['status'] = item.status,
+): string {
+  if (displayStatus === 'CANCELLED') {
     return item.paymentId ? 'Refunded' : 'Not charged';
   }
-  if (item.status === 'EXPIRED' || item.status === 'FAILED') {
+  if (displayStatus === 'EXPIRED' || displayStatus === 'FAILED') {
     return 'Not charged';
   }
   return formatRupees(item.totalPaise);
@@ -132,15 +135,18 @@ export function BookingsListPanel({
             const tierLabel = item.seats[0]?.tier ?? '';
             const seatList = item.seats.map((s) => s.code).join(', ');
             const isActive = activeBookingId === item.id;
+            const isPastExpiry =
+              item.status === 'PENDING' && new Date(item.expiresAt).getTime() <= Date.now();
+            const displayStatus = isPastExpiry ? 'EXPIRED' : item.status;
             const pendingTimeLeft =
-              item.status === 'PENDING' ? formatShortCountdown(item.expiresAt) : null;
+              displayStatus === 'PENDING' ? formatShortCountdown(item.expiresAt) : null;
 
             return (
               <Link
                 key={item.id}
                 to={`/bookings/${item.id}${searchParams.get('tab') ? `?tab=${activeTab}` : ''}`}
                 className={[
-                  'flex items-center gap-4 rounded-[20px] border bg-surface p-3.5 transition hover:border-line-strong',
+                  'flex items-start gap-3.5 rounded-[20px] border bg-surface p-3.5 transition hover:border-line-strong sm:items-center sm:gap-4',
                   isActive ? 'border-green/60' : 'border-line',
                 ].join(' ')}
               >
@@ -148,30 +154,34 @@ export function BookingsListPanel({
                   <DotPoster movieId={title} title={title} compact className="rounded-[10px]" />
                 </div>
 
-                <div className="min-w-0 flex-1">
-                  <div className="font-dot truncate text-base font-black uppercase text-text">
-                    {title}
-                  </div>
-                  <div className="mt-0.5 truncate text-xs text-muted">
-                    {formatShowDateIst(item.showStartsAt)} · {formatShowTimeIst(item.showStartsAt)}{' '}
-                    · {theater}
-                  </div>
-                  <div className="mt-0.5 truncate text-xs text-muted">
-                    {seatList}
-                    {tierLabel ? ` · ${tierLabel}` : ''}
-                    {pendingTimeLeft ? (
-                      <span className="ml-2 font-mono text-cyan">
-                        Complete payment · {pendingTimeLeft} left
+                <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="font-dot line-clamp-2 text-base font-black leading-snug uppercase text-text sm:truncate">
+                      {title}
+                    </div>
+                    <div className="mt-0.5 text-xs text-muted sm:truncate">
+                      {formatShowDateIst(item.showStartsAt)} ·{' '}
+                      {formatShowTimeIst(item.showStartsAt)} · {theater}
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted">
+                      <span>
+                        {seatList}
+                        {tierLabel ? ` · ${tierLabel}` : ''}
                       </span>
-                    ) : null}
+                      {pendingTimeLeft ? (
+                        <span className="font-mono text-cyan">
+                          Complete payment · {pendingTimeLeft} left
+                        </span>
+                      ) : null}
+                    </div>
                   </div>
-                </div>
 
-                <div className="flex shrink-0 flex-col items-end gap-1.5">
-                  <StatusBadge status={item.status} />
-                  <span className="font-mono text-xs font-semibold text-text">
-                    {rowAmountLabel(item)}
-                  </span>
+                  <div className="flex shrink-0 flex-row items-center gap-2.5 sm:flex-col sm:items-end sm:gap-1.5">
+                    <StatusBadge status={displayStatus} />
+                    <span className="font-mono text-xs font-semibold text-text">
+                      {rowAmountLabel(item, displayStatus)}
+                    </span>
+                  </div>
                 </div>
               </Link>
             );

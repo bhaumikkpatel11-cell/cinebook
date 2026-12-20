@@ -9,18 +9,21 @@ import type { Logger } from '@cinebook/logger';
 import type { RedisClient } from '@cinebook/redis';
 
 export type EventHandler<T = CineBookEvent> = (event: T, client: PoolClient) => Promise<void>;
+export type StatelessEventHandler<T = CineBookEvent> = (event: T) => Promise<void>;
 
 export type EventHandlerMap = {
   [K in CineBookEvent['type']]?: EventHandler<Extract<CineBookEvent, { type: K }>>;
 };
 
-export interface StreamConsumerOptions {
+export type StatelessEventHandlerMap = {
+  [K in CineBookEvent['type']]?: StatelessEventHandler<Extract<CineBookEvent, { type: K }>>;
+};
+
+interface StreamConsumerBaseOptions {
   redis: RedisClient;
-  pool: Pool;
   stream: string;
   group: string;
   consumer: string;
-  handlers: EventHandlerMap;
   logger: Logger;
   concurrency?: number;
   maxDeliveries?: number;
@@ -30,6 +33,18 @@ export interface StreamConsumerOptions {
   batchCount?: number;
   dlqStream?: string;
 }
+
+export interface DbStreamConsumerOptions extends StreamConsumerBaseOptions {
+  pool: Pool;
+  handlers: EventHandlerMap;
+}
+
+export interface StatelessStreamConsumerOptions extends StreamConsumerBaseOptions {
+  pool?: undefined;
+  handlers: StatelessEventHandlerMap;
+}
+
+export type StreamConsumerOptions = DbStreamConsumerOptions | StatelessStreamConsumerOptions;
 
 export interface StreamConsumer {
   start(): Promise<void>;
@@ -182,23 +197,27 @@ export function createConsumer(options: StreamConsumerOptions): StreamConsumer {
     const typedEvent = eventResult.data;
 
     try {
-      await withTransaction(pool, async (client) => {
-        const inboxRes = await client.query<{ event_id: string }>(
-          `INSERT INTO processed_events (event_id)
-           VALUES ($1)
-           ON CONFLICT (event_id) DO NOTHING
-           RETURNING event_id`,
-          [typedEvent.eventId],
-        );
-        if (inboxRes.rowCount === 0) {
-          logger.debug(
-            { stream, group, messageId, eventId: typedEvent.eventId, eventType },
-            'Skipping already processed event (inbox dedupe)',
+      if (pool) {
+        await withTransaction(pool, async (client) => {
+          const inboxRes = await client.query<{ event_id: string }>(
+            `INSERT INTO processed_events (event_id)
+             VALUES ($1)
+             ON CONFLICT (event_id) DO NOTHING
+             RETURNING event_id`,
+            [typedEvent.eventId],
           );
-          return;
-        }
-        await handler(typedEvent, client);
-      });
+          if (inboxRes.rowCount === 0) {
+            logger.debug(
+              { stream, group, messageId, eventId: typedEvent.eventId, eventType },
+              'Skipping already processed event (inbox dedupe)',
+            );
+            return;
+          }
+          await handler(typedEvent, client);
+        });
+      } else {
+        await (handler as StatelessEventHandler<CineBookEvent>)(typedEvent);
+      }
 
       await redis.xack(stream, group, messageId);
     } catch (err) {

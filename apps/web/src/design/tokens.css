@@ -15,6 +15,7 @@
   --cb-green-ink: #04170b;
   --cb-cyan: #5ee6f2;
   --cb-amber: #f5b940;
+  --cb-amber-ink: #f5b940;
   --cb-red: #ff7a6b;
   --cb-btn: #f2f3f5;
   --cb-btn-ink: #0b0c0e;
@@ -45,6 +46,7 @@
   --cb-green-ink: #ffffff;
   --cb-cyan: #0a7f8d;
   --cb-amber: #c98a1e;
+  --cb-amber-ink: #7d5200;
   --cb-red: #c2412d;
   --cb-btn: #141416;
   --cb-btn-ink: #ffffff;
@@ -73,6 +75,7 @@
   --color-green-ink: var(--cb-green-ink);
   --color-cyan: var(--cb-cyan);
   --color-amber: var(--cb-amber);
+  --color-amber-ink: var(--cb-amber-ink);
   --color-red: var(--cb-red);
   --color-btn: var(--cb-btn);
   --color-btn-ink: var(--cb-btn-ink);

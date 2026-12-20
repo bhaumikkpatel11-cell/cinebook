@@ -74,6 +74,7 @@ export function createMockProviderApp(options: MockProviderOptions): {
   let mode: 'normal' | 'down' = 'normal';
   const intentsById = new Map<string, MockIntent>();
   const intentsByKey = new Map<string, MockIntent>();
+  const intentsByReference = new Map<string, MockIntent[]>();
   const refundsByKey = new Map<string, MockRefund>();
   const refundsByIntent = new Map<string, MockRefund>();
   const activeTimers = new Set<NodeJS.Timeout>();
@@ -231,9 +232,29 @@ export function createMockProviderApp(options: MockProviderOptions): {
         };
         intentsById.set(intent.id, intent);
         intentsByKey.set(idemKey, intent);
+        const byRef = intentsByReference.get(intent.reference) ?? [];
+        byRef.push(intent);
+        intentsByReference.set(intent.reference, byRef);
         scheduleIntentOutcome(intent);
 
         res.status(201).json({ id: intent.id, status: intent.status });
+      });
+
+      router.get('/v1/intents', (req: Request, res: Response) => {
+        const reference = typeof req.query.reference === 'string' ? req.query.reference.trim() : '';
+        const list = reference
+          ? (intentsByReference.get(reference) ?? [])
+          : Array.from(intentsById.values());
+        res.status(200).json({
+          items: list.map((intent) => ({
+            id: intent.id,
+            reference: intent.reference,
+            amountPaise: intent.amountPaise,
+            status: intent.status,
+            scenario: intent.scenario,
+            createdAt: intent.createdAt,
+          })),
+        });
       });
 
       router.get('/v1/intents/:id', (req: Request, res: Response) => {

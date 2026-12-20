@@ -1,0 +1,41 @@
+{
+  "name": "@cinebook/realtime-service",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "dev": "tsc -p tsconfig.json && concurrently -k \"tsc -p tsconfig.json --watch --preserveWatchOutput\" \"node --watch --env-file-if-exists=.env dist/main.js\"",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/main.js",
+    "lint": "eslint src tests",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --exclude 'tests/**' --passWithNoTests",
+    "test:integration": "vitest run --config vitest.integration.config.ts"
+  },
+  "dependencies": {
+    "@cinebook/config": "workspace:*",
+    "@cinebook/contracts": "workspace:*",
+    "@cinebook/events": "workspace:*",
+    "@cinebook/http": "workspace:*",
+    "@cinebook/logger": "workspace:*",
+    "@cinebook/redis": "workspace:*",
+    "@socket.io/redis-adapter": "^8.3.0",
+    "jose": "^5.9.6",
+    "socket.io": "^4.8.1",
+    "zod": "^3.24.4"
+  },
+  "devDependencies": {
+    "@cinebook/testing": "workspace:*",
+    "@types/express": "^5.0.1",
+    "@types/node": "^24",
+    "concurrently": "^9.1.2",
+    "socket.io-client": "^4.8.1",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3",
+    "uuidv7": "^1.0.2",
+    "vitest": "^3.1.2"
+  }
+}

@@ -2,8 +2,59 @@ import { InternalShowDetail } from '@cinebook/contracts/catalog';
 import { AppError, httpClient } from '@cinebook/http';
 import type { Logger } from '@cinebook/logger';
 import type { RedisClient } from '@cinebook/redis';
+import { DEMO_SHOW_ID } from '../demo/context.js';
 
 const SHOW_INFO_TTL_SEC = 60;
+
+function buildDemoShowDetail(): InternalShowDetail {
+  const startsAt = new Date(Date.now() + 30 * 24 * 60 * 60_000);
+  const endsAt = new Date(startsAt.getTime() + 150 * 60_000);
+  return {
+    id: DEMO_SHOW_ID,
+    startsAt: startsAt.toISOString(),
+    endsAt: endsAt.toISOString(),
+    format: '2D',
+    language: 'English',
+    version: 1,
+    status: 'SCHEDULED',
+    layoutVersion: 1,
+    movie: {
+      id: '00000000-0000-4000-8000-00000000de01',
+      title: 'Live Concurrency Demo',
+      runtimeMin: 130,
+      certification: 'U',
+      posterUrl: null,
+    },
+    theater: {
+      id: '00000000-0000-4000-8000-00000000de02',
+      name: 'CineBook Demo Hall',
+      address: 'Synthetic load test screen',
+      citySlug: 'bengaluru',
+      cityName: 'Bengaluru',
+    },
+    screen: {
+      id: '00000000-0000-4000-8000-00000000de03',
+      name: 'Demo Screen 1',
+      capacity: 215,
+      layout: {
+        rows: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L'],
+        seatsPerRow: 18,
+        aisleAfter: [4, 14],
+        tiers: [
+          { name: 'CLASSIC', rows: ['A', 'B', 'C', 'D'], price: 20000 },
+          { name: 'PRIME', rows: ['E', 'F', 'G', 'H', 'I', 'J'], price: 32000 },
+          { name: 'RECLINER', rows: ['K', 'L'], price: 55000 },
+        ],
+        blocked: ['A1'],
+      },
+    },
+    tiers: [
+      { name: 'CLASSIC', rows: ['A', 'B', 'C', 'D'], pricePaise: 20000 },
+      { name: 'PRIME', rows: ['E', 'F', 'G', 'H', 'I', 'J'], pricePaise: 32000 },
+      { name: 'RECLINER', rows: ['K', 'L'], pricePaise: 55000 },
+    ],
+  };
+}
 
 export interface CatalogClient {
   getShow(showId: string): Promise<InternalShowDetail | null>;
@@ -48,6 +99,9 @@ export function createCatalogClient(options: {
   const inFlight = new Map<string, Promise<InternalShowDetail | null>>();
 
   async function getShow(showId: string): Promise<InternalShowDetail | null> {
+    if (showId === DEMO_SHOW_ID) {
+      return buildDemoShowDetail();
+    }
     try {
       const cached = await withTimeout(redis.get(showInfoKey(showId)), redisTimeoutMs);
       if (cached) {

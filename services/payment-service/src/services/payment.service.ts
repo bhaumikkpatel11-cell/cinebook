@@ -5,9 +5,10 @@ import type {
   ProviderWebhookEvent,
 } from '@cinebook/contracts/payment';
 import { withTransaction, type Pool, type PoolClient } from '@cinebook/db';
-import { AppError, conflict, notFound } from '@cinebook/http';
+import { AppError, conflict, httpClient, notFound } from '@cinebook/http';
 import { uuidv7 } from 'uuidv7';
 import type { ProviderClient } from '../provider/client.js';
+import { applyPaymentEvent, insertPaymentOutboxEvent } from '../webhooks/apply.js';
 
 interface PaymentRow {
   id: string;
@@ -58,20 +59,7 @@ export async function insertPaymentOutbox(
   aggregateId: string,
   payload: Record<string, unknown>,
 ): Promise<void> {
-  const eventId = uuidv7();
-  const envelope = {
-    eventId,
-    type,
-    occurredAt: new Date().toISOString(),
-    aggregateId,
-    version: 1,
-    payload,
-  };
-  await client.query(
-    `INSERT INTO outbox (id, aggregate_id, type, payload)
-     VALUES ($1, $2, $3, $4::jsonb)`,
-    [eventId, aggregateId, type, JSON.stringify(envelope)],
-  );
+  return insertPaymentOutboxEvent(client, type, aggregateId, payload);
 }
 
 function isUniqueViolation(err: unknown, constraint?: string): boolean {
@@ -102,22 +90,54 @@ export function createPaymentService(options: {
   selfWebhookUrl: string;
 }): PaymentService {
   const { pool, providerClient, bookingUrl, internalToken, selfWebhookUrl } = options;
-  const bookingBase = bookingUrl.replace(/\/+$/, '');
+  const bookingUrls = bookingUrl
+    .split(',')
+    .map((u) => u.trim())
+    .filter(Boolean);
+  const bookingClients = bookingUrls.map((url) =>
+    httpClient({
+      baseUrl: url,
+      internalToken,
+      timeoutMs: 800,
+      maxRetries: 0,
+    }),
+  );
+  let bookingRrIdx = 0;
 
   async function fetchBookingInternal(bookingId: string): Promise<InternalBookingDto | null> {
-    const res = await fetch(`${bookingBase}/internal/bookings/${bookingId}`, {
-      method: 'GET',
-      headers: {
-        'x-internal-token': internalToken,
-        accept: 'application/json',
-      },
-      signal: AbortSignal.timeout(3000),
-    });
-    if (res.status === 404) return null;
-    if (!res.ok) {
-      throw new AppError(503, 'BOOKING_UNAVAILABLE', `Unable to fetch booking (${res.status})`);
+    const startIdx = bookingRrIdx % bookingClients.length;
+    bookingRrIdx = (startIdx + 1) % bookingClients.length;
+    let lastErr: unknown;
+
+    for (let offset = 0; offset < bookingClients.length; offset++) {
+      const idx = (startIdx + offset) % bookingClients.length;
+      const client = bookingClients[idx]!;
+      try {
+        const result = await client.get<InternalBookingDto>(`/internal/bookings/${bookingId}`);
+        if (offset > 0) {
+          bookingRrIdx = (idx + 1) % bookingClients.length;
+        }
+        return result;
+      } catch (err) {
+        if (err instanceof AppError) {
+          if (err.status === 404) return null;
+          if (err.status >= 400 && err.status < 500) {
+            throw new AppError(
+              503,
+              'BOOKING_UNAVAILABLE',
+              `Unable to fetch booking (${err.status})`,
+            );
+          }
+        }
+        lastErr = err;
+      }
     }
-    return (await res.json()) as InternalBookingDto;
+
+    throw new AppError(
+      503,
+      'BOOKING_UNAVAILABLE',
+      lastErr instanceof Error ? lastErr.message : 'Unable to fetch booking',
+    );
   }
 
   return {
@@ -235,83 +255,7 @@ export function createPaymentService(options: {
     },
 
     async handleWebhook(event) {
-      return withTransaction(pool, async (client) => {
-        const dedupeRes = await client.query<{ provider_event_id: string }>(
-          `INSERT INTO webhook_events (provider_event_id, type, payload)
-           VALUES ($1, $2, $3::jsonb)
-           ON CONFLICT (provider_event_id) DO NOTHING
-           RETURNING provider_event_id`,
-          [event.id, event.type, JSON.stringify(event)],
-        );
-        if (dedupeRes.rowCount === 0) {
-          return { duplicate: true };
-        }
-
-        const payRes = await client.query<PaymentRow>(
-          `SELECT * FROM payments WHERE provider_ref = $1 FOR UPDATE`,
-          [event.data.intentId],
-        );
-        const payment = payRes.rows[0];
-        if (!payment) {
-          return { duplicate: false, ignored: true };
-        }
-
-        if (event.type === 'payment.succeeded' && payment.status === 'PROCESSING') {
-          await client.query(
-            `UPDATE payments
-             SET status = 'SUCCEEDED', version = version + 1, updated_at = now()
-             WHERE id = $1 AND status = 'PROCESSING'`,
-            [payment.id],
-          );
-          await insertPaymentOutbox(client, 'payment.succeeded', payment.id, {
-            paymentId: payment.id,
-            bookingId: payment.booking_id,
-            userId: payment.user_id,
-            amountPaise: payment.amount_paise,
-            providerRef: payment.provider_ref ?? event.data.intentId,
-          });
-          return { duplicate: false };
-        }
-
-        if (event.type === 'payment.failed' && payment.status === 'PROCESSING') {
-          const reason = event.data.reason ?? 'PAYMENT_FAILED';
-          await client.query(
-            `UPDATE payments
-             SET status = 'FAILED', failure_reason = $2, version = version + 1, updated_at = now()
-             WHERE id = $1 AND status = 'PROCESSING'`,
-            [payment.id, reason],
-          );
-          await insertPaymentOutbox(client, 'payment.failed', payment.id, {
-            paymentId: payment.id,
-            bookingId: payment.booking_id,
-            userId: payment.user_id,
-            reason,
-          });
-          return { duplicate: false };
-        }
-
-        if (event.type === 'refund.succeeded' && payment.status === 'REFUND_PENDING') {
-          const refundRef = event.data.refundId ?? null;
-          await client.query(
-            `UPDATE payments
-             SET status = 'REFUNDED', refund_ref = COALESCE($2, refund_ref),
-                 version = version + 1, updated_at = now()
-             WHERE id = $1 AND status = 'REFUND_PENDING'`,
-            [payment.id, refundRef],
-          );
-          await insertPaymentOutbox(client, 'payment.refunded', payment.id, {
-            paymentId: payment.id,
-            bookingId: payment.booking_id,
-            userId: payment.user_id,
-            amountPaise: payment.amount_paise,
-            ...(refundRef ? { refundRef } : {}),
-          });
-          return { duplicate: false };
-        }
-
-        // Out-of-order or already-final state transition: recorded in webhook_events and ignored.
-        return { duplicate: false, ignored: true };
-      });
+      return withTransaction(pool, async (client) => applyPaymentEvent(client, event));
     },
 
     async initiateRefundForBooking(bookingId) {

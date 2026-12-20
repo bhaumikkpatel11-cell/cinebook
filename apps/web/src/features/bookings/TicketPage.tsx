@@ -155,6 +155,9 @@ export default function TicketPage() {
     (p) => p.status === 'REFUNDED' || p.status === 'REFUND_PENDING' || p.status === 'SUCCEEDED',
   );
 
+  const isPendingPastExpiry =
+    booking?.status === 'PENDING' && new Date(booking.expiresAt).getTime() <= Date.now();
+  const displayStatus = isPendingPastExpiry ? 'EXPIRED' : booking?.status;
   const canCancel =
     booking?.status === 'CONFIRMED' &&
     new Date(booking.showStartsAt).getTime() - Date.now() > CANCEL_WINDOW_MS;
@@ -227,20 +230,25 @@ export default function TicketPage() {
             </div>
 
             {/* Actions */}
-            <div className="grid w-full grid-cols-2 gap-3">
+            <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
               <Button
                 variant="primary"
                 size="md"
                 disabled={downloadingPdf}
                 data-pdf-url={`/api/tickets/${booking.id}.pdf`}
                 onClick={() => void handleDownloadPdf()}
-                className="w-full"
+                className="w-full whitespace-nowrap"
               >
-                <Download className="h-4 w-4" aria-hidden />
+                <Download className="h-4 w-4 shrink-0" aria-hidden />
                 {downloadingPdf ? 'Downloading…' : 'Download PDF'}
               </Button>
-              <Button variant="outline" size="md" onClick={handleAddToCalendar} className="w-full">
-                <CalendarPlus className="h-4 w-4" aria-hidden />
+              <Button
+                variant="outline"
+                size="md"
+                onClick={handleAddToCalendar}
+                className="w-full whitespace-nowrap"
+              >
+                <CalendarPlus className="h-4 w-4 shrink-0" aria-hidden />
                 Add to calendar
               </Button>
             </div>
@@ -288,7 +296,7 @@ export default function TicketPage() {
               </Button>
             </Link>
           </Card>
-        ) : booking.status === 'PENDING' ? (
+        ) : displayStatus === 'PENDING' ? (
           <Card radius="lg" className="flex flex-col gap-5 p-7">
             <div className="flex items-center justify-between gap-2">
               <StatusBadge status="PENDING" />
@@ -309,16 +317,16 @@ export default function TicketPage() {
           </Card>
         ) : (
           <Card radius="lg" className="flex flex-col items-start gap-4 p-7">
-            <StatusBadge status={booking.status} />
+            <StatusBadge status={displayStatus ?? booking.status} />
             <DotHeading as="h1" className="text-2xl">
-              {booking.status === 'EXPIRED' ? 'Hold expired' : 'Payment failed'}
+              {displayStatus === 'EXPIRED' ? 'Hold expired' : 'Payment failed'}
             </DotHeading>
             <p className="text-sm text-muted">
-              {booking.status === 'EXPIRED'
+              {displayStatus === 'EXPIRED'
                 ? 'Your 5-minute hold ended before payment completed, so those seats went back on sale.'
                 : 'Your payment did not go through and the selected seats were released.'}
             </p>
-            {latestPaid && booking.status === 'EXPIRED' ? (
+            {latestPaid && displayStatus === 'EXPIRED' ? (
               <p className="rounded-[12px] border border-green/40 bg-green/10 px-3.5 py-2.5 text-xs font-medium text-green">
                 {latestPaid.status === 'REFUNDED'
                   ? `Refund of ${totalFormatted} processed`

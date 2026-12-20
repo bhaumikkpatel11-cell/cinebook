@@ -139,8 +139,14 @@ interface ShowJoinRow {
   screen_version: number;
 }
 
+let activeCatalogRepo: ReturnType<typeof createCatalogRepository> | null = null;
+
+export function getActiveCatalogRepository() {
+  return activeCatalogRepo;
+}
+
 export function createCatalogRepository(pool: Pool, imageBase: string) {
-  return {
+  const repo = {
     async listCities(): Promise<City[]> {
       const res = await pool.query<City>(
         'SELECT id, slug, name, state FROM cities ORDER BY name ASC',
@@ -668,7 +674,209 @@ export function createCatalogRepository(pool: Pool, imageBase: string) {
       const exists = await pool.query('SELECT 1 FROM shows WHERE id = $1', [id]);
       return exists.rowCount ? ('VERSION_CONFLICT' as const) : ('NOT_FOUND' as const);
     },
+
+    // --- Admin read listings ---
+    async listAdminShows(params: {
+      date?: string;
+      theaterId?: string;
+      cursor?: string;
+      limit?: number;
+    }) {
+      const limit = Math.min(Math.max(params.limit ?? 50, 1), 100);
+      const clauses: string[] = [];
+      const values: unknown[] = [];
+
+      if (params.date) {
+        const { start, end } = getIstDayBounds(params.date);
+        values.push(start, end);
+        clauses.push(`s.starts_at >= $${values.length - 1} AND s.starts_at < $${values.length}`);
+      }
+      if (params.theaterId) {
+        values.push(params.theaterId);
+        clauses.push(`t.id = $${values.length}::uuid`);
+      }
+      if (params.cursor) {
+        try {
+          const decoded = JSON.parse(Buffer.from(params.cursor, 'base64url').toString('utf8')) as {
+            s?: string;
+            id?: string;
+          };
+          if (typeof decoded.s === 'string' && typeof decoded.id === 'string') {
+            values.push(new Date(decoded.s), decoded.id);
+            clauses.push(
+              `(s.starts_at, s.id) > ($${values.length - 1}::timestamptz, $${values.length}::uuid)`,
+            );
+          }
+        } catch {
+          // Ignore malformed cursor.
+        }
+      }
+
+      const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+      values.push(limit + 1);
+
+      const res = await pool.query<{
+        id: string;
+        starts_at: Date;
+        ends_at: Date;
+        format: ShowFormat;
+        language: string;
+        status: ShowStatus;
+        version: number;
+        movie_id: string;
+        movie_title: string;
+        theater_id: string;
+        theater_name: string;
+        city_name: string;
+        screen_id: string;
+        screen_name: string;
+        screen_capacity: number;
+      }>(
+        `SELECT
+           s.id, s.starts_at, s.ends_at, s.format, s.language, s.status, s.version,
+           m.id AS movie_id, m.title AS movie_title,
+           t.id AS theater_id, t.name AS theater_name,
+           c.name AS city_name,
+           sc.id AS screen_id, sc.name AS screen_name, sc.capacity AS screen_capacity
+         FROM shows s
+         JOIN movies m ON m.id = s.movie_id
+         JOIN screens sc ON sc.id = s.screen_id
+         JOIN theaters t ON t.id = sc.theater_id
+         JOIN cities c ON c.id = t.city_id
+         ${whereSql}
+         ORDER BY s.starts_at ASC, s.id ASC
+         LIMIT $${values.length}`,
+        values,
+      );
+
+      const hasMore = res.rows.length > limit;
+      const page = hasMore ? res.rows.slice(0, limit) : res.rows;
+      const last = page[page.length - 1];
+      return {
+        items: page.map((r) => ({
+          id: r.id,
+          startsAt: r.starts_at.toISOString(),
+          endsAt: r.ends_at.toISOString(),
+          format: r.format,
+          language: r.language,
+          status: r.status,
+          version: r.version,
+          movieId: r.movie_id,
+          movieTitle: r.movie_title,
+          theaterId: r.theater_id,
+          theaterName: r.theater_name,
+          cityName: r.city_name,
+          screenId: r.screen_id,
+          screenName: r.screen_name,
+          screenCapacity: r.screen_capacity,
+        })),
+        nextCursor:
+          hasMore && last
+            ? Buffer.from(
+                JSON.stringify({ s: last.starts_at.toISOString(), id: last.id }),
+                'utf8',
+              ).toString('base64url')
+            : null,
+      };
+    },
+
+    async listAdminMovies(params: { cursor?: string; limit?: number }) {
+      const limit = Math.min(Math.max(params.limit ?? 50, 1), 100);
+      const clauses: string[] = [];
+      const values: unknown[] = [];
+      const cursor = params.cursor ? decodeMovieCursor(params.cursor) : null;
+      if (cursor) {
+        values.push(cursor.p, cursor.id);
+        clauses.push(
+          `(m.popularity < $${values.length - 1}::numeric OR (m.popularity = $${values.length - 1}::numeric AND m.id > $${values.length}::uuid))`,
+        );
+      }
+      const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+      values.push(limit + 1);
+
+      const res = await pool.query<MovieRow>(
+        `SELECT m.*
+         FROM movies m
+         ${whereSql}
+         ORDER BY m.popularity DESC, m.id ASC
+         LIMIT $${values.length}`,
+        values,
+      );
+      const hasMore = res.rows.length > limit;
+      const page = hasMore ? res.rows.slice(0, limit) : res.rows;
+      const last = page[page.length - 1];
+      return {
+        items: page.map((r) => toMovieDetail(r, imageBase)),
+        nextCursor:
+          hasMore && last ? encodeMovieCursor({ p: Number(last.popularity), id: last.id }) : null,
+      };
+    },
+
+    async listAdminTheatersWithScreens() {
+      const [theatersRes, screensRes] = await Promise.all([
+        pool.query<{
+          id: string;
+          city_id: string;
+          city_name: string;
+          city_slug: string;
+          slug: string;
+          name: string;
+          address: string;
+          amenities: string[];
+          version: number;
+        }>(
+          `SELECT t.id, t.city_id, c.name AS city_name, c.slug AS city_slug,
+                  t.slug, t.name, t.address, t.amenities, t.version
+           FROM theaters t
+           JOIN cities c ON c.id = t.city_id
+           ORDER BY c.name ASC, t.name ASC`,
+        ),
+        pool.query<{
+          id: string;
+          theater_id: string;
+          name: string;
+          capacity: number;
+          layout: ScreenLayout;
+          version: number;
+        }>(
+          `SELECT id, theater_id, name, capacity, layout, version
+           FROM screens
+           ORDER BY name ASC`,
+        ),
+      ]);
+
+      const screensByTheater = new Map<
+        string,
+        Array<{ id: string; name: string; capacity: number; layout: ScreenLayout; version: number }>
+      >();
+      for (const s of screensRes.rows) {
+        const list = screensByTheater.get(s.theater_id) ?? [];
+        list.push({
+          id: s.id,
+          name: s.name,
+          capacity: s.capacity,
+          layout: s.layout,
+          version: s.version,
+        });
+        screensByTheater.set(s.theater_id, list);
+      }
+
+      return theatersRes.rows.map((t) => ({
+        id: t.id,
+        cityId: t.city_id,
+        cityName: t.city_name,
+        citySlug: t.city_slug,
+        slug: t.slug,
+        name: t.name,
+        address: t.address,
+        amenities: t.amenities,
+        version: t.version,
+        screens: screensByTheater.get(t.id) ?? [],
+      }));
+    },
   };
+  activeCatalogRepo = repo;
+  return repo;
 }
 
 export type CatalogRepository = ReturnType<typeof createCatalogRepository>;

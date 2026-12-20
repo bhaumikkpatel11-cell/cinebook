@@ -19,7 +19,7 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
 FROM deps AS build
 COPY --from=prune /app/out/full/ .
 COPY tsconfig.base.json ./tsconfig.base.json
-RUN ./node_modules/.bin/turbo run build --filter=@cinebook/payment-service
+RUN ./node_modules/.bin/turbo run build --concurrency=1 --filter=@cinebook/payment-service
 RUN pnpm deploy --filter @cinebook/payment-service --prod /out
 
 FROM node:24-alpine AS runtime

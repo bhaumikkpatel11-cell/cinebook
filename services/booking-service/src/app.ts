@@ -20,6 +20,9 @@ import type { Logger } from '@cinebook/logger';
 import { checkRedis, type RedisClient } from '@cinebook/redis';
 import type { Express, NextFunction, Request, RequestHandler, Response } from 'express';
 import { z } from 'zod';
+import { createBookingAdminRouter } from './admin/router.js';
+import { demoRequestContext, DEMO_SHOW_ID } from './demo/context.js';
+import { createDemoRouter } from './demo/harness.js';
 import { createSeatLockManager, type SeatLockManager } from './locks/seat-locks.js';
 import type { BookingMetrics } from './metrics/index.js';
 import { createIdempotencyMiddleware } from './middleware/idempotency.js';
@@ -57,6 +60,7 @@ export interface CreateBookingAppOptions {
   metrics: BookingMetrics;
   seatLocks?: SeatLockManager;
   redisLockTimeoutMs?: number;
+  demoTargetUrls?: string[];
 }
 
 export function createBookingApp(options: CreateBookingAppOptions): Express {
@@ -69,6 +73,7 @@ export function createBookingApp(options: CreateBookingAppOptions): Express {
     bookingService,
     transitions,
     metrics,
+    demoTargetUrls,
     seatLocks = createSeatLockManager({
       redis,
       logger,
@@ -90,25 +95,64 @@ export function createBookingApp(options: CreateBookingAppOptions): Express {
         next();
       });
 
+      // Attach demo & redis-off context ONLY when header accompanies a valid internal token.
+      app.use((req: Request, _res: Response, next: NextFunction) => {
+        const body = req.body as { showId?: unknown } | undefined;
+        const isDemo = body?.showId === DEMO_SHOW_ID;
+        const wantsRedisOff = req.header('x-cb-demo-redis-off') === '1';
+        const providedToken = req.header('x-internal-token') ?? '';
+        const skipRedisLock = Boolean(wantsRedisOff && safeEqual(providedToken, internalToken));
+        if (isDemo || skipRedisLock) {
+          demoRequestContext.run({ isDemo, skipRedisLock }, () => next());
+          return;
+        }
+        next();
+      });
+
+      // Admin & demo routers.
+      app.use(createBookingAdminRouter({ pool, redis, metrics, internalToken, logger }));
+      const resolvedDemoTargets =
+        demoTargetUrls && demoTargetUrls.length > 0
+          ? demoTargetUrls
+          : (process.env.DEMO_TARGET_URLS ?? process.env.BOOKING_SELF_URLS ?? '')
+              .split(',')
+              .map((u) => u.trim())
+              .filter(Boolean);
+      if (resolvedDemoTargets.length > 0) {
+        app.use(
+          createDemoRouter({
+            pool,
+            redis,
+            internalToken,
+            logger,
+            targetUrls: resolvedDemoTargets,
+          }),
+        );
+      }
+
       app.use(trustInternal(internalToken));
 
       const idempotency = createIdempotencyMiddleware({
         pool,
         metrics,
         preCheck: async (req) => {
+          const ctx = demoRequestContext.getStore();
+          if (ctx?.skipRedisLock) return;
           const parsed = HoldRequest.safeParse(req.body);
           if (!parsed.success) return;
           const sorted = normalizeAndSortSeats(parsed.data.seats);
           const check = await seatLocks.checkTaken(parsed.data.showId, sorted);
           if (check.status === 'taken') {
-            metrics.inc('holds_conflict');
-            metrics.inc('redis_conflicts');
-            metrics.incConflictBucket();
+            if (!ctx?.isDemo) {
+              metrics.inc('holds_conflict');
+              metrics.inc('redis_conflicts');
+              metrics.incConflictBucket();
+            }
             throw conflict('SEAT_TAKEN', 'One or more selected seats are already taken', {
               seats: check.seats,
             });
           }
-          if (check.status === 'bypassed') {
+          if (check.status === 'bypassed' && !ctx?.isDemo) {
             metrics.inc('redis_bypassed');
           }
         },

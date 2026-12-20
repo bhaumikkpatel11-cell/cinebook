@@ -22,13 +22,13 @@ import { ApiError } from '@/lib/api/errors';
 import { formatRupees, formatShowTimeIst } from '@/lib/format';
 import { formatShowDateIst } from '@/features/bookings/utils';
 import { useHoldStore } from '@/lib/hold/store';
-import { usePayment } from '@/lib/payment/usePayment';
+import { useCheckoutPayment } from './useCheckoutPayment';
 
 const PaymentItemSchema = PaymentDto.extend({ currency: z.string() });
 const PaymentListResponse = z.object({ items: z.array(PaymentItemSchema) });
 
 const SCENARIOS: Array<{
-  id: Exclude<PaymentScenario, 'lost'>;
+  id: PaymentScenario;
   title: string;
   description: string;
 }> = [
@@ -51,6 +51,12 @@ const SCENARIOS: Array<{
     id: 'dupe',
     title: 'Duplicate confirmation × 5',
     description: 'The provider retries; you are charged exactly once',
+  },
+  {
+    id: 'lost',
+    title: 'Lost confirmation',
+    description:
+      'The provider never tells us; our reconciliation job recovers it within about a minute',
   },
 ];
 
@@ -77,7 +83,7 @@ export default function CheckoutPage() {
   const clearHold = useHoldStore((s) => s.clearHold);
   const pushToast = useToastStore((s) => s.push);
 
-  const [scenario, setScenario] = useState<Exclude<PaymentScenario, 'lost'>>('ok');
+  const [scenario, setScenario] = useState<PaymentScenario>('ok');
   const [releasing, setReleasing] = useState(false);
   const radioRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const resumedRef = useRef(false);
@@ -105,7 +111,7 @@ export default function CheckoutPage() {
       }),
   });
 
-  const pay = usePayment({
+  const pay = useCheckoutPayment({
     bookingId,
     onConfirmed: () => {
       if (showId) clearHold(showId);
@@ -113,6 +119,20 @@ export default function CheckoutPage() {
       void queryClient.invalidateQueries({ queryKey: ['booking', bookingId] });
       pushToast('Booking confirmed! Your ticket is ready.', 'success');
       navigate(`/bookings/${bookingId}`, { replace: true });
+    },
+    onTerminalState: (nextPhase) => {
+      // Always refetch so the system telemetry box never displays a stale PENDING status.
+      void bookingQuery.refetch();
+      void queryClient.invalidateQueries({ queryKey: ['my-bookings'] });
+      if (
+        showId &&
+        (nextPhase === 'confirmed' ||
+          nextPhase === 'declined' ||
+          nextPhase === 'expired' ||
+          nextPhase === 'late_refund')
+      ) {
+        clearHold(showId);
+      }
     },
     onBookingStateChange: () => {
       void bookingQuery.refetch();
@@ -334,12 +354,32 @@ export default function CheckoutPage() {
 
                     <ol className="flex flex-col gap-4">
                       {[
-                        { num: 1, label: 'Payment created' },
-                        { num: 2, label: 'Waiting for bank confirmation…' },
-                        { num: 3, label: 'Booking confirmed' },
+                        { num: 1, label: 'Payment created', active: false, done: pay.step > 1 },
+                        {
+                          num: 2,
+                          label: 'Waiting for bank confirmation…',
+                          active: pay.step === 2 && !pay.recoveringViaReconcile,
+                          done: pay.step > 2 || pay.recoveringViaReconcile,
+                        },
+                        ...(pay.recoveringViaReconcile
+                          ? [
+                              {
+                                num: 2.5,
+                                label: 'Recovering via reconciliation…',
+                                active: pay.recoveringViaReconcile && pay.step < 3,
+                                done: pay.step >= 3,
+                              },
+                            ]
+                          : []),
+                        {
+                          num: 3,
+                          label: 'Booking confirmed',
+                          active: false,
+                          done: pay.step >= 3,
+                        },
                       ].map((item) => {
-                        const done = pay.step > item.num;
-                        const active = pay.step === item.num;
+                        const done = item.done;
+                        const active = item.active;
                         return (
                           <li
                             key={item.num}
@@ -374,7 +414,7 @@ export default function CheckoutPage() {
                       <DotHeading as="h2" className="text-2xl">
                         PAY WITH
                       </DotHeading>
-                      <span className="rounded-full border border-amber/70 px-3 py-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-amber">
+                      <span className="rounded-full border border-amber/70 bg-amber/10 px-3 py-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-[#7d5200] [[data-theme=dark]_&]:text-amber">
                         Test mode
                       </span>
                     </div>
