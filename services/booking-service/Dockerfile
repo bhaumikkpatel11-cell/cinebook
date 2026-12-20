@@ -10,6 +10,7 @@ COPY pnpm-lock.yaml pnpm-workspace.yaml package.json turbo.json tsconfig.base.js
 COPY packages/config/package.json ./packages/config/
 COPY packages/contracts/package.json ./packages/contracts/
 COPY packages/db/package.json ./packages/db/
+COPY packages/events/package.json ./packages/events/
 COPY packages/http/package.json ./packages/http/
 COPY packages/logger/package.json ./packages/logger/
 COPY packages/redis/package.json ./packages/redis/

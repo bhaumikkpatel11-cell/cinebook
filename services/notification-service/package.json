@@ -1,0 +1,47 @@
+{
+  "name": "@cinebook/notification-service",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "files": [
+    "dist",
+    "migrations"
+  ],
+  "scripts": {
+    "dev": "tsc -p tsconfig.json && concurrently -k \"tsc -p tsconfig.json --watch --preserveWatchOutput\" \"node --watch --env-file-if-exists=.env dist/main.js\"",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/main.js",
+    "lint": "eslint src tests",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --passWithNoTests",
+    "test:integration": "vitest run --config vitest.integration.config.ts --passWithNoTests"
+  },
+  "dependencies": {
+    "@cinebook/config": "workspace:*",
+    "@cinebook/contracts": "workspace:*",
+    "@cinebook/db": "workspace:*",
+    "@cinebook/events": "workspace:*",
+    "@cinebook/http": "workspace:*",
+    "@cinebook/logger": "workspace:*",
+    "@cinebook/redis": "workspace:*",
+    "nodemailer": "^6.10.0",
+    "pdfkit": "^0.16.0",
+    "pg": "^8.13.3",
+    "qrcode": "^1.5.4",
+    "uuidv7": "^1.0.2",
+    "zod": "^3.24.4"
+  },
+  "devDependencies": {
+    "@cinebook/testing": "workspace:*",
+    "@types/express": "^5.0.1",
+    "@types/node": "^24",
+    "@types/nodemailer": "^6.4.17",
+    "@types/pdfkit": "^0.13.9",
+    "@types/pg": "^8.11.11",
+    "@types/qrcode": "^1.5.5",
+    "concurrently": "^9.1.2",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.2"
+  }
+}

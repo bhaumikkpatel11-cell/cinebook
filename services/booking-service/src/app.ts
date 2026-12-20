@@ -203,7 +203,66 @@ export function createBookingApp(options: CreateBookingAppOptions): Express {
         },
       );
 
-      // Internal transition endpoints (internal token only).
+      // Internal endpoints (internal token only).
+      app.get(
+        '/internal/bookings/:id',
+        requireInternalToken(internalToken),
+        validate({ params: IdParams }),
+        async (req: Request, res: Response) => {
+          const bookingId = String(req.params.id);
+          const bookingRes = await pool.query<{
+            id: string;
+            user_id: string;
+            show_id: string;
+            status: string;
+            total_paise: number;
+            expires_at: Date;
+            show_starts_at: Date;
+          }>(
+            `SELECT id, user_id, show_id, status, total_paise, expires_at, show_starts_at
+             FROM bookings
+             WHERE id = $1`,
+            [bookingId],
+          );
+          const row = bookingRes.rows[0];
+          if (!row) {
+            res.status(404).json({
+              error: {
+                code: 'BOOKING_NOT_FOUND',
+                message: 'Booking not found',
+                requestId: (res.locals.requestId as string | undefined) ?? 'unknown',
+              },
+            });
+            return;
+          }
+          const seatsRes = await pool.query<{
+            seat_code: string;
+            tier: string;
+            price_paise: number;
+          }>(
+            `SELECT seat_code, tier, price_paise
+             FROM booking_seats
+             WHERE booking_id = $1
+             ORDER BY seat_code ASC`,
+            [bookingId],
+          );
+          res.status(200).json({
+            id: row.id,
+            userId: row.user_id,
+            showId: row.show_id,
+            status: row.status,
+            totalPaise: row.total_paise,
+            expiresAt: row.expires_at.toISOString(),
+            showStartsAt: row.show_starts_at.toISOString(),
+            seats: seatsRes.rows.map((s) => ({
+              code: s.seat_code,
+              tier: s.tier,
+              pricePaise: s.price_paise,
+            })),
+          });
+        },
+      );
+
       app.post(
         '/internal/bookings/:id/confirm',
         requireInternalToken(internalToken),

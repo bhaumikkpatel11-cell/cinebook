@@ -54,6 +54,9 @@ services:
       JWT_AUDIENCE: ${JWT_AUDIENCE:-cinebook}
       WEB_ORIGINS: ${WEB_ORIGINS:-http://localhost:5173}
       TRUST_PROXY: '1'
+      GATEWAY_GLOBAL_RATE_LIMIT: ${GATEWAY_GLOBAL_RATE_LIMIT:-}
+      AUTH_SIGNUP_RATE_LIMIT: ${AUTH_SIGNUP_RATE_LIMIT:-}
+      AUTH_LOGIN_RATE_LIMIT: ${AUTH_LOGIN_RATE_LIMIT:-}
     ports:
       - '8080:8080'
     depends_on:

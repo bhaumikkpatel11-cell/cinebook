@@ -140,6 +140,21 @@ export async function syncTmdbMovies(options: SyncTmdbOptions): Promise<SyncTmdb
         [activeIds],
       );
       archived = archiveRes.rowCount ?? 0;
+
+      // Once at least 8 real TMDB movies are NOW_SHOWING, archive synthetic fallback entries.
+      const nowShowingRes = await pool.query<{ count: string }>(
+        `SELECT count(*)::text AS count
+         FROM movies
+         WHERE source = 'TMDB' AND status = 'NOW_SHOWING'`,
+      );
+      if (Number(nowShowingRes.rows[0]?.count ?? '0') >= 8) {
+        const fallbackArchiveRes = await pool.query(
+          `UPDATE movies
+           SET status = 'ARCHIVED', updated_at = now()
+           WHERE source = 'FALLBACK' AND status <> 'ARCHIVED'`,
+        );
+        archived += fallbackArchiveRes.rowCount ?? 0;
+      }
     }
 
     await cache.invalidate('movies');

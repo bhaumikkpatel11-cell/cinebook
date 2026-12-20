@@ -19,6 +19,7 @@ x-booking-common: &booking-common
     BOOKING_CUTOFF_MIN: ${BOOKING_CUTOFF_MIN:-10}
     CANCEL_WINDOW_MIN: ${CANCEL_WINDOW_MIN:-120}
     REDIS_LOCK_TIMEOUT_MS: ${REDIS_LOCK_TIMEOUT_MS:-200}
+    EVENTS_ENABLED: ${EVENTS_ENABLED:-true}
   depends_on:
     postgres:
       condition: service_healthy

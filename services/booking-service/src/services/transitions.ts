@@ -84,10 +84,24 @@ export function createBookingTransitions(options: {
           if (row.payment_id === paymentId) {
             return { outcome: 'ALREADY_CONFIRMED' as const };
           }
+          await insertOutboxEvent(client, 'booking.late_payment', bookingId, {
+            bookingId,
+            paymentId,
+            showId: row.show_id,
+            userId: row.user_id,
+            reason: 'ALREADY_CONFIRMED_WITH_OTHER_PAYMENT',
+          });
           return { outcome: 'LATE' as const, status: row.status };
         }
 
         if (row.status !== 'PENDING' || !row.not_expired) {
+          await insertOutboxEvent(client, 'booking.late_payment', bookingId, {
+            bookingId,
+            paymentId,
+            showId: row.show_id,
+            userId: row.user_id,
+            reason: row.status === 'PENDING' ? 'HOLD_EXPIRED' : `BOOKING_${row.status}`,
+          });
           return { outcome: 'LATE' as const, status: row.status };
         }
 

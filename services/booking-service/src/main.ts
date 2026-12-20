@@ -8,6 +8,7 @@ import { loadBookingConfig } from './config.js';
 import { runBookingMigrations } from './db/migrate.js';
 import { createSeatLockManager } from './locks/seat-locks.js';
 import { createBookingMetrics } from './metrics/index.js';
+import { startBookingEvents } from './events/index.js';
 import { createBookingService } from './services/booking.service.js';
 import { startIdempotencyCleanup } from './services/cleanup.js';
 import { createBookingTransitions } from './services/transitions.js';
@@ -64,6 +65,25 @@ const transitions = createBookingTransitions({
 
 const stopCleanup = startIdempotencyCleanup({ pool, redis, logger });
 
+// Dedicated Redis connection for streams so offline queue / blocking reads do not collide with fast-fail locks.
+const eventsEnabled = process.env.EVENTS_ENABLED !== 'false';
+const eventsRedis = eventsEnabled
+  ? createRedis(config.REDIS_URL, {
+      name: `${config.INSTANCE_ID}-events`,
+      logger,
+      enableOfflineQueue: true,
+    })
+  : null;
+const events = eventsRedis
+  ? await startBookingEvents({
+      pool,
+      redis: eventsRedis,
+      logger,
+      transitions,
+      consumerName: config.INSTANCE_ID,
+    })
+  : null;
+
 const app = createBookingApp({
   logger,
   pool,
@@ -79,6 +99,12 @@ await startServer(app, {
   port: config.PORT,
   logger,
   onShutdown: [
+    async () => {
+      if (events) await events.stop();
+    },
+    async () => {
+      if (eventsRedis) await eventsRedis.quit();
+    },
     async () => {
       stopCleanup();
     },

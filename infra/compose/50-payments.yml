@@ -1,0 +1,145 @@
+services:
+  mock-payment-provider:
+    profiles: ['app']
+    build:
+      context: ../..
+      dockerfile: services/mock-payment-provider/Dockerfile
+    env_file:
+      - path: ../../services/mock-payment-provider/.env
+        required: false
+    environment:
+      NODE_ENV: production
+      PORT: '4005'
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-webhook-secret-change-me}
+      PROVIDER_OK_DELAY_MS: ${PROVIDER_OK_DELAY_MS:-1000}
+      PROVIDER_FAIL_DELAY_MS: ${PROVIDER_FAIL_DELAY_MS:-1000}
+      PROVIDER_SLOW_DELAY_MS: ${PROVIDER_SLOW_DELAY_MS:-8000}
+      PROVIDER_DUPE_INTERVAL_MS: ${PROVIDER_DUPE_INTERVAL_MS:-300}
+      PROVIDER_REFUND_DELAY_MS: ${PROVIDER_REFUND_DELAY_MS:-1000}
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:4005/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    networks:
+      - cinebook
+
+  payment-service:
+    profiles: ['app']
+    build:
+      context: ../..
+      dockerfile: services/payment-service/Dockerfile
+    env_file:
+      - path: ../../services/payment-service/.env
+        required: false
+    environment:
+      NODE_ENV: production
+      PORT: '4004'
+      DATABASE_URL: postgresql://cinebook_payment:${PAYMENT_DB_PASSWORD:-cinebook_payment_dev}@postgres:5432/cinebook_payment
+      REDIS_URL: redis://redis:6379
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev-internal-token-change-me}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-webhook-secret-change-me}
+      BOOKING_URL: http://booking-1:4003
+      PROVIDER_URL: http://mock-payment-provider:4005
+      SELF_WEBHOOK_URL: http://payment-service:4004/webhooks/provider
+      EVENTS_ENABLED: 'true'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mock-payment-provider:
+        condition: service_healthy
+      booking-1:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:4004/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+    networks:
+      - cinebook
+
+  mailpit:
+    profiles: ['app']
+    image: axllent/mailpit:latest
+    ports:
+      - '${MAILPIT_HOST_PORT:-8025}:8025'
+    healthcheck:
+      test: ['CMD', '/mailpit', 'readyz']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    networks:
+      - cinebook
+
+  notification-service:
+    profiles: ['app']
+    build:
+      context: ../..
+      dockerfile: services/notification-service/Dockerfile
+    env_file:
+      - path: ../../services/notification-service/.env
+        required: false
+    environment:
+      NODE_ENV: production
+      PORT: '4006'
+      DATABASE_URL: postgresql://cinebook_notification:${NOTIFICATION_DB_PASSWORD:-cinebook_notification_dev}@postgres:5432/cinebook_notification
+      REDIS_URL: redis://redis:6379
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev-internal-token-change-me}
+      AUTH_URL: http://auth-service:4001
+      CATALOG_URL: http://catalog-service:4002
+      BOOKING_URL: http://booking-1:4003
+      SMTP_HOST: mailpit
+      SMTP_PORT: '1025'
+      MAIL_FROM: ${MAIL_FROM:-tickets@cinebook.dev}
+      EVENTS_ENABLED: 'true'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy
+      auth-service:
+        condition: service_healthy
+      catalog-service:
+        condition: service_healthy
+      booking-1:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:4006/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+    networks:
+      - cinebook
+
+  gateway:
+    environment:
+      SERVICE_PAYMENT_URL: http://payment-service:4004
+    depends_on:
+      payment-service:
+        condition: service_healthy

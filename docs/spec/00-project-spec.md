@@ -94,6 +94,7 @@ Caddy ──► gateway :8080  (JWT check, rate limit, request-id, routing, sock
 | payment-service | 4004 | `cinebook_payment` |
 | mock-payment-provider | 4005 | — (in-memory) |
 | notification-service | 4006 | `cinebook_notification` |
+| mailpit (dev inbox UI / SMTP) | 8025 / 1025 | — |
 | postgres | 5432 | |
 | redis | 6379 | |
 
@@ -276,9 +277,15 @@ validated by Zod schemas in `@cinebook/contracts/events`.
 | `booking.confirmed` | booking | notification, realtime |
 | `booking.failed` / `booking.expired` | booking | realtime |
 | `booking.released` | booking | realtime (user released a PENDING hold; no refund) |
-| `booking.cancelled` | booking | payment (refund), realtime |
+| `booking.cancelled` | booking | payment (refund), notification, realtime |
+| `booking.late_payment` | booking | payment (refund: money arrived after the hold expired) |
 | `payment.succeeded` / `payment.failed` | payment | booking (saga) |
 | `payment.refunded` | payment | notification |
+
+Payment statuses: `CREATED → PROCESSING → SUCCEEDED | FAILED`, then `SUCCEEDED → REFUND_PENDING → REFUNDED`.
+At most one non-failed payment per booking (partial unique index).
+Mock provider scenarios: `ok`, `fail`, `slow` (webhook after 8 s), `dupe` (same webhook 5×), `lost` (no webhook; reconciliation finds it in Phase 9).
+Emails go to **Mailpit** (a local fake inbox with a web UI) in development.
 
 Consumer groups, `XREADGROUP` with `BLOCK`, `XACK` after commit, `XAUTOCLAIM`
 for stuck messages, dead-letter stream `stream:dlq` after 5 failed attempts.

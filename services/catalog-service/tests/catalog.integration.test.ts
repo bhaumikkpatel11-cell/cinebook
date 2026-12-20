@@ -438,6 +438,107 @@ describe('@cinebook/catalog-service integration', () => {
     expect(res.body.items.every((m: { source: string }) => m.source === 'FALLBACK')).toBe(true);
   });
 
+  it('15. Part 0.1: survives TMDB timeout with fallback movies, then archives fallbacks after >=8 TMDB movies sync', async () => {
+    await seedCatalogInfra(testDb.pool);
+    let failMode = true;
+
+    const fakeTmdb = http.createServer((req, res) => {
+      if (failMode) {
+        req.socket.destroy();
+        return;
+      }
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      if (url.pathname === '/3/movie/now_playing') {
+        const ids =
+          url.searchParams.get('page') === '1'
+            ? Array.from({ length: 8 }, (_, i) => ({ id: 500 + i }))
+            : [];
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ results: ids }));
+        return;
+      }
+      if (url.pathname === '/3/movie/upcoming') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ results: [] }));
+        return;
+      }
+      const match = url.pathname.match(/^\/3\/movie\/(\d+)$/);
+      if (match) {
+        const id = Number(match[1]);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id,
+            title: `Recovered TMDB Film ${id}`,
+            overview: 'Synced after TMDB recovered',
+            runtime: 120,
+            release_date: '2026-12-01',
+            spoken_languages: [{ english_name: 'English' }],
+            genres: [{ name: 'Drama' }],
+            poster_path: `/film-${id}.jpg`,
+            backdrop_path: `/film-${id}-bg.jpg`,
+            vote_average: 7.9,
+            popularity: 100 - (id - 500),
+            release_dates: {
+              results: [{ iso_3166_1: 'IN', release_dates: [{ certification: 'UA' }] }],
+            },
+            videos: { results: [] },
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    await new Promise<void>((resolve) => fakeTmdb.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${(fakeTmdb.address() as AddressInfo).port}/3`;
+
+    try {
+      // 1. Failing TMDB -> fallback movies seeded so site is never empty, readiness still 200.
+      await expect(
+        syncTmdbMovies({
+          pool: testDb.pool,
+          cache,
+          logger,
+          token: 'fake-token',
+          baseUrl,
+        }),
+      ).rejects.toThrow();
+
+      await seedFallbackMovies(testDb.pool);
+      const fallbackNow = await testDb.pool.query<{ count: string }>(
+        `SELECT count(*)::text AS count FROM movies WHERE source = 'FALLBACK' AND status = 'NOW_SHOWING'`,
+      );
+      expect(Number(fallbackNow.rows[0]?.count)).toBeGreaterThan(0);
+
+      const readyRes = await request(app).get('/health/ready');
+      expect(readyRes.status).toBe(200);
+
+      // 2. TMDB recovers with 8 NOW_SHOWING movies -> upserts TMDB movies and archives fallbacks.
+      failMode = false;
+      const recovered = await syncTmdbMovies({
+        pool: testDb.pool,
+        cache,
+        logger,
+        token: 'fake-token',
+        baseUrl,
+      });
+      expect(recovered.skipped).toBe(false);
+      expect(recovered.upserted).toBe(8);
+      expect(recovered.archived).toBe(8);
+
+      const counts = await testDb.pool.query<{ tmdb_active: string; fallback_active: string }>(
+        `SELECT
+           (SELECT count(*)::text FROM movies WHERE source = 'TMDB' AND status = 'NOW_SHOWING') AS tmdb_active,
+           (SELECT count(*)::text FROM movies WHERE source = 'FALLBACK' AND status <> 'ARCHIVED') AS fallback_active`,
+      );
+      expect(counts.rows[0]?.tmdb_active).toBe('8');
+      expect(counts.rows[0]?.fallback_active).toBe('0');
+    } finally {
+      await new Promise<void>((resolve) => fakeTmdb.close(() => resolve()));
+    }
+  });
+
   it('10. serves /movies from Postgres when Redis is stopped (fail open)', async () => {
     await seedFullFallback();
     redisStopped = true;
