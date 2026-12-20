@@ -57,6 +57,55 @@ describe('catalog-service unit tests', () => {
         const gapMs = s.startsAt.getTime() - prev.endsAt.getTime();
         expect(gapMs).toBeGreaterThanOrEqual(20 * 60 * 1000);
       }
+      // Every show starts on a 5-minute mark in Asia/Kolkata (UTC+5:30).
+      const istMinutes = Math.floor((s.startsAt.getTime() + 330 * 60 * 1000) / 60_000) % 60;
+      expect(istMinutes % 5).toBe(0);
+    }
+  });
+
+  it('staggers screens within a theater and avoids same-movie same-minute starts', () => {
+    const movies = [
+      { id: 'm1', runtimeMin: 120, popularity: 100, languages: ['Hindi'] },
+      { id: 'm2', runtimeMin: 120, popularity: 90, languages: ['English'] },
+    ];
+    const dateStr = '2026-12-21';
+    const theaterMovieStarts = new Map<string, Set<number>>();
+
+    const s0 = generateSlotsForScreenDay({
+      screen: { id: 'sc-0', name: 'Audi 1', isImax: false, theaterId: 'th-1', screenIndex: 0 },
+      dateStr,
+      movies,
+      theaterMovieStarts,
+    });
+    const s1 = generateSlotsForScreenDay({
+      screen: { id: 'sc-1', name: 'Audi 2', isImax: false, theaterId: 'th-1', screenIndex: 1 },
+      dateStr,
+      movies,
+      theaterMovieStarts,
+    });
+    const s2 = generateSlotsForScreenDay({
+      screen: { id: 'sc-2', name: 'Audi 3', isImax: false, theaterId: 'th-1', screenIndex: 2 },
+      dateStr,
+      movies,
+      theaterMovieStarts,
+    });
+
+    const istHm = (d: Date) => {
+      const total = Math.floor((d.getTime() + 330 * 60 * 1000) / 60_000) % (24 * 60);
+      return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+    };
+
+    expect(istHm(s0[0]!.startsAt)).toBe('09:00');
+    expect(istHm(s1[0]!.startsAt)).toBe('09:15');
+    expect(istHm(s2[0]!.startsAt)).toBe('09:30');
+
+    const seenMovieTime = new Set<string>();
+    for (const s of [...s0, ...s1, ...s2]) {
+      const istMinutes = Math.floor((s.startsAt.getTime() + 330 * 60 * 1000) / 60_000) % 60;
+      expect(istMinutes % 5).toBe(0);
+      const key = `${s.movieId}@${s.startsAt.getTime()}`;
+      expect(seenMovieTime.has(key)).toBe(false);
+      seenMovieTime.add(key);
     }
   });
 

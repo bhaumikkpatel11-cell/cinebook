@@ -81,4 +81,23 @@ describe('gateway route registry', () => {
       'http://localhost:4002',
     );
   });
+
+  it('parses comma-separated upstream URLs into targetUrls', () => {
+    const routes = compileRoutes(
+      [
+        {
+          method: 'GET',
+          path: '/api/lb',
+          target: 'SERVICE_LB_URL',
+          auth: 'public',
+        },
+      ],
+      {
+        SERVICE_LB_URL: 'http://b1:4003/, http://b2:4003 , http://b3:4003/',
+      },
+    );
+    const matched = matchRoute(routes, 'GET', '/api/lb');
+    expect(matched?.targetUrls).toEqual(['http://b1:4003', 'http://b2:4003', 'http://b3:4003']);
+    expect(matched?.targetUrl).toBe('http://b1:4003');
+  });
 });

@@ -16,7 +16,7 @@ import { CircuitBreaker, type CircuitBreakerOptions } from './middleware/circuit
 import type { JwtVerifier, VerifiedIdentity } from './middleware/jwt.js';
 import type { RateLimiter, RateLimitResult } from './middleware/rate-limit.js';
 import { stripIdentityHeaders } from './middleware/strip-headers.js';
-import { getDistinctTargets, matchRoute } from './routes/registry.js';
+import { getDistinctTargetLists, matchRoute } from './routes/registry.js';
 import type { CompiledRoute } from './routes/types.js';
 
 export interface CreateGatewayAppOptions {
@@ -103,87 +103,103 @@ export function createGatewayApp(options: CreateGatewayAppOptions): Express {
   app.set('trust proxy', trustProxy);
 
   const originSet = new Set(webOrigins);
-  const distinctTargets = getDistinctTargets(routes);
-  const breakers = new Map<string, CircuitBreaker>();
+  const distinctTargets = getDistinctTargetLists(routes);
+  const breakersByUrl = new Map<string, CircuitBreaker>();
+  const rrCursor = new Map<string, number>();
 
-  for (const targetName of distinctTargets.keys()) {
-    breakers.set(targetName, new CircuitBreaker(circuitBreakerOptions));
+  for (const [targetName, urls] of distinctTargets.entries()) {
+    rrCursor.set(targetName, 0);
+    for (const url of urls) {
+      if (!breakersByUrl.has(url)) {
+        breakersByUrl.set(url, new CircuitBreaker(circuitBreakerOptions));
+      }
+    }
   }
 
-  // Create one proxy middleware per route (preserving original body stream — no express.json()).
-  const proxyByRoute = new Map<CompiledRoute, RequestHandler>();
+  // Create one proxy middleware per (route, upstreamUrl) preserving original body stream (no express.json()).
+  const proxiesByRoute = new Map<CompiledRoute, Array<{ url: string; proxy: RequestHandler }>>();
   for (const route of routes) {
-    const breaker = breakers.get(route.target)!;
-    const proxy = createProxyMiddleware<Request, Response>({
-      target: route.targetUrl,
-      changeOrigin: true,
-      proxyTimeout: 10_000,
-      timeout: 10_000,
-      pathRewrite: route.rewrite
-        ? (reqPath: string) => {
-            const [from, to] = route.rewrite!;
-            if (
-              reqPath === from ||
-              reqPath.startsWith(`${from}/`) ||
-              reqPath.startsWith(`${from}?`)
-            ) {
-              return `${to}${reqPath.slice(from.length)}`;
+    const entries = route.targetUrls.map((targetUrl) => {
+      const breaker = breakersByUrl.get(targetUrl)!;
+      const proxy = createProxyMiddleware<Request, Response>({
+        target: targetUrl,
+        changeOrigin: true,
+        proxyTimeout: 3_000,
+        timeout: 3_000,
+        pathRewrite: route.rewrite
+          ? (reqPath: string) => {
+              const [from, to] = route.rewrite!;
+              if (
+                reqPath === from ||
+                reqPath.startsWith(`${from}/`) ||
+                reqPath.startsWith(`${from}?`)
+              ) {
+                return `${to}${reqPath.slice(from.length)}`;
+              }
+              return reqPath;
             }
-            return reqPath;
-          }
-        : undefined,
-      on: {
-        proxyReq(proxyReq, req, res) {
-          const requestId = (res.locals.requestId as string | undefined) ?? 'unknown';
-          const identity = res.locals.identity as VerifiedIdentity | undefined;
+          : undefined,
+        on: {
+          proxyReq(proxyReq, req, res) {
+            const requestId = (res.locals.requestId as string | undefined) ?? 'unknown';
+            const identity = res.locals.identity as VerifiedIdentity | undefined;
 
-          proxyReq.setHeader('x-internal-token', internalToken);
-          proxyReq.setHeader('x-request-id', requestId);
-          if (identity) {
-            proxyReq.setHeader('x-user-id', identity.userId);
-            proxyReq.setHeader('x-user-role', identity.role);
-          } else {
-            proxyReq.removeHeader('x-user-id');
-            proxyReq.removeHeader('x-user-role');
-          }
-          // Ensure client cookies are preserved upstream.
-          if (req.headers.cookie) {
-            proxyReq.setHeader('cookie', req.headers.cookie);
-          }
-        },
-        proxyRes(proxyRes) {
-          const status = proxyRes.statusCode ?? 502;
-          if (status >= 500) {
+            proxyReq.setHeader('x-internal-token', internalToken);
+            proxyReq.setHeader('x-request-id', requestId);
+            if (identity) {
+              proxyReq.setHeader('x-user-id', identity.userId);
+              proxyReq.setHeader('x-user-role', identity.role);
+            } else {
+              proxyReq.removeHeader('x-user-id');
+              proxyReq.removeHeader('x-user-role');
+            }
+            // Ensure client cookies are preserved upstream.
+            if (req.headers.cookie) {
+              proxyReq.setHeader('cookie', req.headers.cookie);
+            }
+          },
+          proxyRes(proxyRes, _req, res) {
+            const servedBy = proxyRes.headers['x-served-by'];
+            if (servedBy !== undefined) {
+              res.setHeader('x-served-by', servedBy);
+            }
+            const status = proxyRes.statusCode ?? 502;
+            if (status >= 500) {
+              breaker.recordFailure();
+            } else {
+              breaker.recordSuccess();
+            }
+          },
+          error(err, _req, res) {
             breaker.recordFailure();
-          } else {
-            breaker.recordSuccess();
-          }
-        },
-        error(err, _req, res) {
-          breaker.recordFailure();
-          if (!('writeHead' in res) || typeof res.writeHead !== 'function') {
-            res.destroy();
-            return;
-          }
-          const locals = 'locals' in res ? (res.locals as Record<string, unknown>) : undefined;
-          const requestId = typeof locals?.requestId === 'string' ? locals.requestId : 'unknown';
+            if (!('writeHead' in res) || typeof res.writeHead !== 'function') {
+              res.destroy();
+              return;
+            }
+            const locals = 'locals' in res ? (res.locals as Record<string, unknown>) : undefined;
+            const requestId = typeof locals?.requestId === 'string' ? locals.requestId : 'unknown';
 
-          logger.error({ err, target: route.target, requestId }, 'Upstream proxy error');
-          if (isTimeoutError(err)) {
-            sendError(res, 504, 'UPSTREAM_TIMEOUT', 'Upstream service timed out', requestId);
-            return;
-          }
-          sendError(
-            res,
-            503,
-            'SERVICE_UNAVAILABLE',
-            `Upstream service "${targetDisplayName(route.target)}" is unavailable`,
-            requestId,
-          );
+            logger.error(
+              { err, target: route.target, upstream: targetUrl, requestId },
+              'Upstream proxy error',
+            );
+            if (isTimeoutError(err)) {
+              sendError(res, 504, 'UPSTREAM_TIMEOUT', 'Upstream service timed out', requestId);
+              return;
+            }
+            sendError(
+              res,
+              503,
+              'SERVICE_UNAVAILABLE',
+              `Upstream service "${targetDisplayName(route.target)}" is unavailable`,
+              requestId,
+            );
+          },
         },
-      },
+      });
+      return { url: targetUrl, proxy };
     });
-    proxyByRoute.set(route, proxy);
+    proxiesByRoute.set(route, entries);
   }
 
   // 1. Request ID + AsyncLocalStorage context + access log.
@@ -283,20 +299,39 @@ export function createGatewayApp(options: CreateGatewayAppOptions): Express {
     }
 
     const entries = await Promise.all(
-      Array.from(distinctTargets.entries()).map(async ([targetEnv, baseUrl]) => {
+      Array.from(distinctTargets.entries()).map(async ([targetEnv, baseUrls]) => {
         const name = targetDisplayName(targetEnv);
         const start = performance.now();
-        try {
-          const response = await fetch(`${baseUrl}/health/ready`, {
-            method: 'GET',
-            signal: AbortSignal.timeout(2000),
-          });
-          const latencyMs = Math.round(performance.now() - start);
-          return [name, { status: response.ok ? 'ok' : 'fail', latencyMs }] as const;
-        } catch {
-          const latencyMs = Math.round(performance.now() - start);
-          return [name, { status: 'fail', latencyMs }] as const;
-        }
+        const replicaResults = await Promise.all(
+          baseUrls.map(async (baseUrl) => {
+            const rStart = performance.now();
+            try {
+              const response = await fetch(`${baseUrl}/health/ready`, {
+                method: 'GET',
+                signal: AbortSignal.timeout(2000),
+              });
+              return {
+                url: baseUrl,
+                status: response.ok ? ('ok' as const) : ('fail' as const),
+                latencyMs: Math.round(performance.now() - rStart),
+              };
+            } catch {
+              return {
+                url: baseUrl,
+                status: 'fail' as const,
+                latencyMs: Math.round(performance.now() - rStart),
+              };
+            }
+          }),
+        );
+        const latencyMs = Math.round(performance.now() - start);
+        const anyOk = replicaResults.some((r) => r.status === 'ok');
+        return [
+          name,
+          baseUrls.length > 1
+            ? { status: anyOk ? 'ok' : 'fail', latencyMs, replicas: replicaResults }
+            : { status: anyOk ? 'ok' : 'fail', latencyMs },
+        ] as const;
       }),
     );
 
@@ -366,9 +401,25 @@ export function createGatewayApp(options: CreateGatewayAppOptions): Express {
       }
     }
 
-    // 7. Circuit breaker check per target.
-    const breaker = breakers.get(route.target)!;
-    if (!breaker.canRequest()) {
+    // 7. Round-robin upstream selection skipping open per-upstream circuit breakers.
+    const candidates = proxiesByRoute.get(route)!;
+    const startIdx = rrCursor.get(route.target) ?? 0;
+
+    let chosen: { url: string; proxy: RequestHandler } | null = null;
+    let chosenIdx = startIdx;
+    for (let offset = 0; offset < candidates.length; offset++) {
+      const idx = (startIdx + offset) % candidates.length;
+      const candidate = candidates[idx]!;
+      const breaker = breakersByUrl.get(candidate.url)!;
+      if (breaker.canRequest()) {
+        chosen = candidate;
+        chosenIdx = idx;
+        break;
+      }
+    }
+    rrCursor.set(route.target, (chosenIdx + 1) % candidates.length);
+
+    if (!chosen) {
       sendError(
         res,
         503,
@@ -380,8 +431,8 @@ export function createGatewayApp(options: CreateGatewayAppOptions): Express {
     }
 
     // 8. Proxy request upstream.
-    const proxy = proxyByRoute.get(route)!;
-    proxy(req, res, next);
+    res.locals.matchedUpstream = chosen.url;
+    chosen.proxy(req, res, next);
   });
 
   return app;

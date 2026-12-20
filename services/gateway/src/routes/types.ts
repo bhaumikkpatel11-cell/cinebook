@@ -24,5 +24,6 @@ export interface CompiledRoute extends RouteDef {
   method: HttpMethod;
   prefix: boolean;
   targetUrl: string;
+  targetUrls: string[];
   segments: string[];
 }

@@ -360,11 +360,12 @@ Sign in / Create account · Admin dashboard · System demo. Footer must show:
 | 3 | Catalog | catalog-service, TMDB sync, seeded theaters and shows, Redis cache |
 | 4 | Frontend foundation | design system, app shell, Home, Movie, Sign in pages |
 | 5 | Booking core ★ | hold/release, idempotency, locks, concurrency + deadlock tests |
-| 6 | Seat & checkout UI | seat map, hold timer, checkout wired to booking |
-| 7 | Payments + saga | payment-service, mock provider, outbox/streams/inbox, notifications, ticket page |
-| 8 | Realtime + workers | Socket.IO live seats, expiry worker, reconciliation worker |
-| 9 | Admin + demo | admin dashboard, stats, system demo race |
-| 10 | Prove & ship | k6 + chaos tests, Playwright smoke, Oracle deploy, README, ADRs |
+| 6 | Seat selection UI | seat map, hold flow, hold timer, availability chips |
+| 7 | Payments + saga (backend) | payment-service, mock provider, outbox relay, streams, inbox, notifications |
+| 8 | Checkout, ticket & bookings UI | checkout page, payment outcomes, QR ticket, my bookings, cancel |
+| 9 | Realtime + workers | Socket.IO live seats, expiry worker, reconciliation worker |
+| 10 | Admin + demo | admin dashboard, stats, system demo race |
+| 11 | Prove & ship | k6 + chaos tests, Playwright smoke, Oracle deploy, README, ADRs |
 
 ---
 

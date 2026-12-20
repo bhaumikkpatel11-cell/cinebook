@@ -20,7 +20,7 @@ export class CircuitBreaker {
 
   constructor(options: CircuitBreakerOptions = {}) {
     this.failureThreshold = options.failureThreshold ?? 5;
-    this.windowMs = options.windowMs ?? 10_000;
+    this.windowMs = options.windowMs ?? 30_000;
     this.openDurationMs = options.openDurationMs ?? 15_000;
     this.now = options.now ?? (() => Date.now());
   }

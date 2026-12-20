@@ -22,6 +22,8 @@ export interface GeneratorScreen {
   id: string;
   name: string;
   isImax: boolean;
+  theaterId?: string;
+  screenIndex?: number;
 }
 
 export interface PlannedShowSlot {
@@ -53,16 +55,24 @@ function pickWeightedMovie(movies: GeneratorMovie[], seed: number): GeneratorMov
   return movies[movies.length - 1]!;
 }
 
+function ceilToFiveMinutes(min: number): number {
+  return Math.ceil(min / 5) * 5;
+}
+
 /**
  * Pure deterministic slot planner for one screen on one YYYY-MM-DD (Asia/Kolkata).
- * Enforces 15 min ads + 20 min cleaning gap and last start <= 23:30 IST.
+ * Enforces 5-minute start marks, screen staggering (09:00 + n*15 min),
+ * 15 min ads + 20 min cleaning gap, no same-movie same-time within a theater,
+ * and last start <= 23:30 IST.
  */
 export function generateSlotsForScreenDay(params: {
   screen: GeneratorScreen;
   dateStr: string;
   movies: GeneratorMovie[];
+  /** Tracks movie start minutes already scheduled in the same theater on this day. */
+  theaterMovieStarts?: Map<string, Set<number>>;
 }): PlannedShowSlot[] {
-  const { screen, dateStr, movies } = params;
+  const { screen, dateStr, movies, theaterMovieStarts } = params;
   if (movies.length === 0) return [];
 
   const sortedByPop = [...movies].sort((a, b) => b.popularity - a.popularity);
@@ -72,17 +82,42 @@ export function generateSlotsForScreenDay(params: {
     : sortedByPop;
 
   const slots: PlannedShowSlot[] = [];
-  const startMinuteJitter = (hashSeed(`${screen.id}:${dateStr}`) % 4) * 15; // 0, 15, 30, 45
-  let cursorMin = FIRST_START_MIN + startMinuteJitter;
+  const screenIndex =
+    screen.screenIndex !== undefined ? screen.screenIndex : hashSeed(screen.id) % 4;
+  let cursorMin = ceilToFiveMinutes(FIRST_START_MIN + (screenIndex % 4) * 15);
   let slotIdx = 0;
 
   while (cursorMin <= LAST_START_MIN) {
+    cursorMin = ceilToFiveMinutes(cursorMin);
+    if (cursorMin > LAST_START_MIN) break;
+
     const pickSeed = hashSeed(`${screen.id}:${dateStr}:${slotIdx}`);
     // Mix weighted picks with round-robin diversity so every movie gets showtimes.
-    const movie =
+    const preferred =
       slotIdx % 2 === 0
         ? pickWeightedMovie(poolForScreen, pickSeed)
         : poolForScreen[(hashSeed(screen.id) + slotIdx) % poolForScreen.length]!;
+
+    // Avoid starting the same movie at the exact same minute on two screens of the same theater.
+    let movie = preferred;
+    if (theaterMovieStarts) {
+      const candidates = [preferred, ...poolForScreen.filter((m) => m.id !== preferred.id)];
+      const nonColliding = candidates.find((m) => !theaterMovieStarts.get(m.id)?.has(cursorMin));
+      if (nonColliding) {
+        movie = nonColliding;
+      } else {
+        while (cursorMin <= LAST_START_MIN && theaterMovieStarts.get(movie.id)?.has(cursorMin)) {
+          cursorMin += 5;
+        }
+        if (cursorMin > LAST_START_MIN) break;
+      }
+      let startSet = theaterMovieStarts.get(movie.id);
+      if (!startSet) {
+        startSet = new Set<number>();
+        theaterMovieStarts.set(movie.id, startSet);
+      }
+      startSet.add(cursorMin);
+    }
 
     const hour = Math.floor(cursorMin / 60);
     const minute = cursorMin % 60;
@@ -109,7 +144,7 @@ export function generateSlotsForScreenDay(params: {
       language,
     });
 
-    cursorMin += durationMin + CLEANING_GAP_MIN;
+    cursorMin = ceilToFiveMinutes(cursorMin + durationMin + CLEANING_GAP_MIN);
     slotIdx += 1;
   }
 
@@ -181,23 +216,43 @@ export async function generateShows(options: {
       return { skipped: false, created: 0 };
     }
 
-    const screenRes = await pool.query<{ id: string; name: string }>(
-      'SELECT id, name FROM screens',
+    const screenRes = await pool.query<{ id: string; name: string; theater_id: string }>(
+      'SELECT id, name, theater_id FROM screens ORDER BY theater_id ASC, name ASC, id ASC',
     );
-    const screens: GeneratorScreen[] = screenRes.rows.map((r) => ({
-      id: r.id,
-      name: r.name,
-      isImax: r.name.toUpperCase().includes('IMAX'),
-    }));
+    const screenIndexByTheater = new Map<string, number>();
+    const screens: GeneratorScreen[] = screenRes.rows.map((r) => {
+      const idx = screenIndexByTheater.get(r.theater_id) ?? 0;
+      screenIndexByTheater.set(r.theater_id, idx + 1);
+      return {
+        id: r.id,
+        name: r.name,
+        theaterId: r.theater_id,
+        screenIndex: idx,
+        isImax: r.name.toUpperCase().includes('IMAX'),
+      };
+    });
 
     let created = 0;
 
-    for (const screen of screens) {
-      for (let d = 0; d < daysAhead; d++) {
-        const dateStr = addDaysToDate(startDate, d);
-        const { start, end } = getIstDayBounds(dateStr);
+    for (let d = 0; d < daysAhead; d++) {
+      const dateStr = addDaysToDate(startDate, d);
+      const { start, end } = getIstDayBounds(dateStr);
+      const theaterStartsByTheater = new Map<string, Map<string, Set<number>>>();
 
-        const planned = generateSlotsForScreenDay({ screen, dateStr, movies });
+      for (const screen of screens) {
+        const theaterKey = screen.theaterId ?? screen.id;
+        let theaterMovieStarts = theaterStartsByTheater.get(theaterKey);
+        if (!theaterMovieStarts) {
+          theaterMovieStarts = new Map<string, Set<number>>();
+          theaterStartsByTheater.set(theaterKey, theaterMovieStarts);
+        }
+
+        const planned = generateSlotsForScreenDay({
+          screen,
+          dateStr,
+          movies,
+          theaterMovieStarts,
+        });
 
         // Insert an entire (screen, day) atomically inside one transaction so a
         // crash or error mid-day never leaves a half-filled schedule behind.

@@ -1,0 +1,203 @@
+import { timingSafeEqual } from 'node:crypto';
+import {
+  AvailabilityQuery,
+  HoldRequest,
+  InternalConfirmBody,
+  InternalFailBody,
+  MyBookingsQuery,
+} from '@cinebook/contracts/booking';
+import { checkDb, type Pool } from '@cinebook/db';
+import {
+  createApp,
+  requireAuth,
+  trustInternal,
+  unauthorized,
+  validate,
+  type AuthContext,
+} from '@cinebook/http';
+import type { Logger } from '@cinebook/logger';
+import { checkRedis, type RedisClient } from '@cinebook/redis';
+import type { Express, NextFunction, Request, RequestHandler, Response } from 'express';
+import { z } from 'zod';
+import type { BookingMetrics } from './metrics/index.js';
+import { createIdempotencyMiddleware } from './middleware/idempotency.js';
+import type { BookingService } from './services/booking.service.js';
+import type { BookingTransitions } from './services/transitions.js';
+
+const IdParams = z.object({ id: z.string().uuid() });
+
+function safeEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+function requireInternalToken(internalToken: string): RequestHandler {
+  return (req: Request, _res: Response, next: NextFunction) => {
+    const provided = req.header('x-internal-token');
+    if (!provided || !safeEqual(provided, internalToken)) {
+      next(unauthorized('UNAUTHORIZED', 'Valid internal token required'));
+      return;
+    }
+    next();
+  };
+}
+
+export interface CreateBookingAppOptions {
+  logger: Logger;
+  pool: Pool;
+  redis: RedisClient;
+  instanceId: string;
+  internalToken: string;
+  bookingService: BookingService;
+  transitions: BookingTransitions;
+  metrics: BookingMetrics;
+}
+
+export function createBookingApp(options: CreateBookingAppOptions): Express {
+  const { logger, pool, redis, instanceId, internalToken, bookingService, transitions, metrics } =
+    options;
+
+  return createApp({
+    service: 'booking-service',
+    logger,
+    readiness: async () => {
+      const [db, cache] = await Promise.all([checkDb(pool), checkRedis(redis)]);
+      return { db, redis: cache };
+    },
+    routes(app) {
+      // Identify which replica served every response.
+      app.use((_req: Request, res: Response, next: NextFunction) => {
+        res.setHeader('x-served-by', instanceId);
+        next();
+      });
+
+      app.use(trustInternal(internalToken));
+
+      const idempotency = createIdempotencyMiddleware({ pool, metrics });
+
+      // Public & optional-auth read APIs.
+      app.get(
+        '/shows/:id/seats',
+        validate({ params: IdParams }),
+        async (req: Request, res: Response) => {
+          const auth = res.locals.auth as AuthContext | undefined;
+          const seatMap = await bookingService.getSeatMap(String(req.params.id), auth?.userId);
+          res.status(200).json(seatMap);
+        },
+      );
+
+      app.get(
+        '/availability',
+        validate({ query: AvailabilityQuery }),
+        async (_req: Request, res: Response) => {
+          const query = res.locals.query as z.infer<typeof AvailabilityQuery>;
+          const data = await bookingService.getAvailability(query.showIds);
+          res.status(200).json(data);
+        },
+      );
+
+      // Authenticated booking APIs.
+      app.post(
+        '/bookings/hold',
+        requireAuth(),
+        validate({ body: HoldRequest }),
+        idempotency,
+        async (req: Request, res: Response) => {
+          const auth = res.locals.auth as AuthContext;
+          const body = req.body as z.infer<typeof HoldRequest>;
+          const result = await bookingService.hold({
+            userId: auth.userId,
+            showId: body.showId,
+            seats: body.seats,
+          });
+          res.status(201).json(result);
+        },
+      );
+
+      app.delete(
+        '/bookings/:id/hold',
+        requireAuth(),
+        validate({ params: IdParams }),
+        async (req: Request, res: Response) => {
+          const auth = res.locals.auth as AuthContext;
+          await bookingService.release(String(req.params.id), auth.userId);
+          res.status(204).end();
+        },
+      );
+
+      app.get(
+        '/bookings/:id',
+        requireAuth(),
+        validate({ params: IdParams }),
+        async (req: Request, res: Response) => {
+          const auth = res.locals.auth as AuthContext;
+          const booking = await bookingService.getBookingById(String(req.params.id), auth);
+          res.status(200).json(booking);
+        },
+      );
+
+      app.post(
+        '/bookings/:id/cancel',
+        requireAuth(),
+        validate({ params: IdParams }),
+        async (req: Request, res: Response) => {
+          const auth = res.locals.auth as AuthContext;
+          const outcome = await transitions.cancelConfirmed(String(req.params.id), auth.userId);
+          res.status(200).json(outcome);
+        },
+      );
+
+      app.get(
+        '/me/bookings',
+        requireAuth(),
+        validate({ query: MyBookingsQuery }),
+        async (_req: Request, res: Response) => {
+          const auth = res.locals.auth as AuthContext;
+          const query = res.locals.query as z.infer<typeof MyBookingsQuery>;
+          const page = await bookingService.getMyBookings({
+            userId: auth.userId,
+            status: query.status,
+            cursor: query.cursor,
+            limit: query.limit,
+          });
+          res.status(200).json(page);
+        },
+      );
+
+      // Internal transition endpoints (internal token only).
+      app.post(
+        '/internal/bookings/:id/confirm',
+        requireInternalToken(internalToken),
+        validate({ params: IdParams, body: InternalConfirmBody }),
+        async (req: Request, res: Response) => {
+          const body = req.body as z.infer<typeof InternalConfirmBody>;
+          const outcome = await transitions.confirm(String(req.params.id), body.paymentId);
+          res.status(200).json(outcome);
+        },
+      );
+
+      app.post(
+        '/internal/bookings/:id/fail',
+        requireInternalToken(internalToken),
+        validate({ params: IdParams, body: InternalFailBody }),
+        async (req: Request, res: Response) => {
+          const body = req.body as z.infer<typeof InternalFailBody>;
+          const outcome = await transitions.fail(String(req.params.id), body.reason);
+          res.status(200).json(outcome);
+        },
+      );
+
+      app.post(
+        '/internal/bookings/:id/expire',
+        requireInternalToken(internalToken),
+        validate({ params: IdParams }),
+        async (req: Request, res: Response) => {
+          const outcome = await transitions.expire(String(req.params.id));
+          res.status(200).json(outcome);
+        },
+      );
+    },
+  });
+}

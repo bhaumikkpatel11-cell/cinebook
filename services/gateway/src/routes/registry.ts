@@ -54,8 +54,12 @@ export function compileRoutes(defs: RouteDef[], env: NodeJS.ProcessEnv): Compile
     const normalizedPath = normalizePath(raw.path);
     const prefix = raw.prefix ?? false;
 
-    const targetUrl = (env[raw.target]?.trim() || raw.targetDefault?.trim()) ?? '';
-    if (!targetUrl) {
+    const rawTarget = (env[raw.target]?.trim() || raw.targetDefault?.trim()) ?? '';
+    const targetUrls = rawTarget
+      .split(',')
+      .map((u) => u.trim().replace(/\/+$/, ''))
+      .filter(Boolean);
+    if (targetUrls.length === 0) {
       throw new Error(
         `Gateway route "${method} ${normalizedPath}" references unset target env var "${raw.target}" with no targetDefault`,
       );
@@ -74,7 +78,8 @@ export function compileRoutes(defs: RouteDef[], env: NodeJS.ProcessEnv): Compile
       method,
       path: normalizedPath,
       prefix,
-      targetUrl: targetUrl.replace(/\/+$/, ''),
+      targetUrl: targetUrls[0]!,
+      targetUrls,
       segments: splitSegments(normalizedPath),
     });
   }
@@ -159,6 +164,16 @@ export function getDistinctTargets(routes: CompiledRoute[]): Map<string, string>
   for (const route of routes) {
     if (!targets.has(route.target)) {
       targets.set(route.target, route.targetUrl);
+    }
+  }
+  return targets;
+}
+
+export function getDistinctTargetLists(routes: CompiledRoute[]): Map<string, string[]> {
+  const targets = new Map<string, string[]>();
+  for (const route of routes) {
+    if (!targets.has(route.target)) {
+      targets.set(route.target, route.targetUrls);
     }
   }
   return targets;

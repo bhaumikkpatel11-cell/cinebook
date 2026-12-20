@@ -1,0 +1,73 @@
+x-booking-common: &booking-common
+  profiles: ['app']
+  build:
+    context: ../..
+    dockerfile: services/booking-service/Dockerfile
+  image: cinebook-booking-service:latest
+  env_file:
+    - path: ../../services/booking-service/.env
+      required: false
+  environment: &booking-env
+    NODE_ENV: production
+    PORT: '4003'
+    DATABASE_URL: postgresql://cinebook_booking:${BOOKING_DB_PASSWORD:-cinebook_booking_dev}@postgres:5432/cinebook_booking
+    REDIS_URL: redis://redis:6379
+    INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev-internal-token-change-me}
+    CATALOG_URL: http://catalog-service:4002
+    HOLD_TTL_SEC: ${HOLD_TTL_SEC:-300}
+    MAX_SEATS_PER_BOOKING: ${MAX_SEATS_PER_BOOKING:-6}
+    BOOKING_CUTOFF_MIN: ${BOOKING_CUTOFF_MIN:-10}
+    CANCEL_WINDOW_MIN: ${CANCEL_WINDOW_MIN:-120}
+    REDIS_LOCK_TIMEOUT_MS: ${REDIS_LOCK_TIMEOUT_MS:-200}
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+    catalog-service:
+      condition: service_healthy
+  healthcheck:
+    test:
+      [
+        'CMD',
+        'node',
+        '-e',
+        "fetch('http://127.0.0.1:4003/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+      ]
+    interval: 5s
+    timeout: 3s
+    retries: 10
+    start_period: 15s
+  networks:
+    - cinebook
+
+services:
+  booking-1:
+    <<: *booking-common
+    environment:
+      <<: *booking-env
+      INSTANCE_ID: booking-1
+
+  booking-2:
+    <<: *booking-common
+    environment:
+      <<: *booking-env
+      INSTANCE_ID: booking-2
+
+  booking-3:
+    <<: *booking-common
+    environment:
+      <<: *booking-env
+      INSTANCE_ID: booking-3
+
+  gateway:
+    environment:
+      SERVICE_BOOKING_URL: http://booking-1:4003,http://booking-2:4003,http://booking-3:4003
+      BOOKING_HOLD_RATE_LIMIT: ${BOOKING_HOLD_RATE_LIMIT:-20}
+    depends_on:
+      booking-1:
+        condition: service_healthy
+      booking-2:
+        condition: service_healthy
+      booking-3:
+        condition: service_healthy

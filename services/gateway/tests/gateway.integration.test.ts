@@ -1,3 +1,4 @@
+import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import net from 'node:net';
 import path from 'node:path';
@@ -275,6 +276,90 @@ describe('@cinebook/gateway integration', () => {
     expect(fastFail.status).toBe(503);
     expect(fastFail.body.error.code).toBe('SERVICE_UNAVAILABLE');
     expect(elapsedMs).toBeLessThan(50);
+  });
+
+  it('9. round-robins across 3 upstreams, passes x-served-by, and skips a stopped upstream after its breaker opens', async () => {
+    const startFake = async (id: string) => {
+      const server = http.createServer((_req, res) => {
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'x-served-by': id,
+        });
+        res.end(JSON.stringify({ id }));
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address() as AddressInfo;
+      return { server, url: `http://127.0.0.1:${port}` };
+    };
+
+    const [f1, f2, f3] = await Promise.all([
+      startFake('fake-1'),
+      startFake('fake-2'),
+      startFake('fake-3'),
+    ]);
+
+    try {
+      const lbRoutes = compileRoutes(
+        [{ method: 'GET', path: '/api/lb/ping', target: 'SERVICE_LB_URL', auth: 'public' }],
+        { SERVICE_LB_URL: `${f1.url},${f2.url},${f3.url}` },
+      );
+
+      const gwLogs = captureLogger('gateway-lb');
+      const lbApp = createGatewayApp({
+        logger: gwLogs.logger,
+        redis: gatewayRedis,
+        routes: lbRoutes,
+        internalToken: INTERNAL_TOKEN,
+        jwtVerifier: createJwtVerifier({
+          jwksUrl: `${authUrl}/internal/jwks.json`,
+          issuer: 'cinebook-auth',
+          audience: 'cinebook',
+        }),
+        rateLimiter: createRedisRateLimiter(gatewayRedis, gwLogs.logger),
+        webOrigins: ['http://localhost:5173'],
+        trustProxy: 1,
+        circuitBreakerOptions: { failureThreshold: 2, windowMs: 10_000, openDurationMs: 15_000 },
+      });
+
+      const counts = new Map<string, number>();
+      for (let i = 0; i < 30; i++) {
+        const res = await request(lbApp).get('/api/lb/ping');
+        expect(res.status).toBe(200);
+        const servedBy = String(res.headers['x-served-by']);
+        counts.set(servedBy, (counts.get(servedBy) ?? 0) + 1);
+      }
+
+      expect(counts.get('fake-1')).toBe(10);
+      expect(counts.get('fake-2')).toBe(10);
+      expect(counts.get('fake-3')).toBe(10);
+
+      // Stop fake-2 and trip its per-upstream circuit breaker (threshold = 2).
+      await new Promise<void>((resolve) => f2.server.close(() => resolve()));
+      let failedCount = 0;
+      for (let i = 0; i < 9; i++) {
+        const res = await request(lbApp).get('/api/lb/ping');
+        if (res.status >= 500) failedCount += 1;
+      }
+      expect(failedCount).toBe(2);
+
+      // Now fake-2's breaker is OPEN — all subsequent requests succeed on fake-1 and fake-3.
+      const afterCounts = new Map<string, number>();
+      for (let i = 0; i < 20; i++) {
+        const res = await request(lbApp).get('/api/lb/ping');
+        expect(res.status).toBe(200);
+        const servedBy = String(res.headers['x-served-by']);
+        afterCounts.set(servedBy, (afterCounts.get(servedBy) ?? 0) + 1);
+      }
+      expect(afterCounts.get('fake-1')).toBe(10);
+      expect(afterCounts.get('fake-3')).toBe(10);
+      expect(afterCounts.get('fake-2') ?? 0).toBe(0);
+    } finally {
+      await Promise.all([
+        new Promise<void>((resolve) => f1.server.close(() => resolve())),
+        new Promise<void>((resolve) => f2.server.close(() => resolve())),
+        new Promise<void>((resolve) => f3.server.close(() => resolve())),
+      ]);
+    }
   });
 
   it('8. fails open when Redis is stopped', async () => {
