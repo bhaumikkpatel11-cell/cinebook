@@ -1,5 +1,13 @@
 import type { RouteDef } from '../routes/types.js';
 
+const parsedSignupLimit = Number(process.env.AUTH_SIGNUP_RATE_LIMIT ?? 5);
+const signupRateLimit =
+  Number.isFinite(parsedSignupLimit) && parsedSignupLimit > 0 ? parsedSignupLimit : 5;
+
+const parsedLoginLimit = Number(process.env.AUTH_LOGIN_RATE_LIMIT ?? 10);
+const loginRateLimit =
+  Number.isFinite(parsedLoginLimit) && parsedLoginLimit > 0 ? parsedLoginLimit : 10;
+
 const authRoutes: RouteDef[] = [
   {
     method: 'POST',
@@ -7,7 +15,7 @@ const authRoutes: RouteDef[] = [
     target: 'SERVICE_AUTH_URL',
     rewrite: ['/api/auth', '/auth'],
     auth: 'public',
-    rateLimit: { points: 5, windowSec: 60, by: 'ip' },
+    rateLimit: { points: signupRateLimit, windowSec: 60, by: 'ip' },
   },
   {
     method: 'POST',
@@ -15,7 +23,7 @@ const authRoutes: RouteDef[] = [
     target: 'SERVICE_AUTH_URL',
     rewrite: ['/api/auth', '/auth'],
     auth: 'public',
-    rateLimit: { points: 10, windowSec: 60, by: 'ip' },
+    rateLimit: { points: loginRateLimit, windowSec: 60, by: 'ip' },
   },
   {
     method: 'POST',

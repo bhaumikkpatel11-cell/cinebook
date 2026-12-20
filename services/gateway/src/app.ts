@@ -73,6 +73,20 @@ function targetDisplayName(envVarName: string): string {
     .toLowerCase();
 }
 
+const RETRYABLE_CONNECT_CODES = new Set([
+  'ECONNREFUSED',
+  'EAI_AGAIN',
+  'ENOTFOUND',
+  'EHOSTUNREACH',
+  'ECONNRESET',
+]);
+
+function isPreRequestConnectError(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false;
+  const code = (err as { code?: unknown }).code;
+  return typeof code === 'string' && RETRYABLE_CONNECT_CODES.has(code);
+}
+
 function isTimeoutError(err: unknown): boolean {
   if (typeof err !== 'object' || err === null) return false;
   const code = (err as { code?: unknown }).code;
@@ -85,6 +99,10 @@ function isTimeoutError(err: unknown): boolean {
 }
 
 export function createGatewayApp(options: CreateGatewayAppOptions): Express {
+  const parsedGlobalLimit = Number(process.env.GATEWAY_GLOBAL_RATE_LIMIT ?? 300);
+  const envGlobalLimit =
+    Number.isFinite(parsedGlobalLimit) && parsedGlobalLimit > 0 ? parsedGlobalLimit : 300;
+
   const {
     logger,
     redis,
@@ -95,7 +113,7 @@ export function createGatewayApp(options: CreateGatewayAppOptions): Express {
     webOrigins,
     trustProxy,
     circuitBreakerOptions,
-    globalRateLimit = { points: 300, windowSec: 60 },
+    globalRateLimit = { points: envGlobalLimit, windowSec: 60 },
   } = options;
 
   const app = express();
@@ -119,13 +137,13 @@ export function createGatewayApp(options: CreateGatewayAppOptions): Express {
   // Create one proxy middleware per (route, upstreamUrl) preserving original body stream (no express.json()).
   const proxiesByRoute = new Map<CompiledRoute, Array<{ url: string; proxy: RequestHandler }>>();
   for (const route of routes) {
-    const entries = route.targetUrls.map((targetUrl) => {
+    const entries = route.targetUrls.map((targetUrl, entryIdx) => {
       const breaker = breakersByUrl.get(targetUrl)!;
       const proxy = createProxyMiddleware<Request, Response>({
         target: targetUrl,
         changeOrigin: true,
+        // proxyTimeout only (do not set `timeout`, which drops client sockets before error handling).
         proxyTimeout: 3_000,
-        timeout: 3_000,
         pathRewrite: route.rewrite
           ? (reqPath: string) => {
               const [from, to] = route.rewrite!;
@@ -170,28 +188,81 @@ export function createGatewayApp(options: CreateGatewayAppOptions): Express {
               breaker.recordSuccess();
             }
           },
-          error(err, _req, res) {
+          error(err, req, res) {
             breaker.recordFailure();
             if (!('writeHead' in res) || typeof res.writeHead !== 'function') {
               res.destroy();
               return;
             }
-            const locals = 'locals' in res ? (res.locals as Record<string, unknown>) : undefined;
+            const exprRes = res as Response;
+            const exprReq = req as Request;
+            const locals = exprRes.locals as Record<string, unknown>;
             const requestId = typeof locals?.requestId === 'string' ? locals.requestId : 'unknown';
+
+            // Retry once on the next healthy upstream when the first upstream failed before receiving bytes.
+            const alreadyRetried = Boolean(locals?.retriedOnce);
+            const routeCandidates = proxiesByRoute.get(route) ?? [];
+            if (
+              !exprRes.headersSent &&
+              !alreadyRetried &&
+              routeCandidates.length > 1 &&
+              isPreRequestConnectError(err)
+            ) {
+              for (let offset = 1; offset < routeCandidates.length; offset++) {
+                const nextIdx = (entryIdx + offset) % routeCandidates.length;
+                const fallback = routeCandidates[nextIdx]!;
+                const nextBreaker = breakersByUrl.get(fallback.url)!;
+                if (nextBreaker.canRequest()) {
+                  locals.retriedOnce = true;
+                  locals.matchedUpstream = fallback.url;
+                  rrCursor.set(route.target, (nextIdx + 1) % routeCandidates.length);
+                  logger.warn(
+                    {
+                      err,
+                      target: route.target,
+                      failedUpstream: targetUrl,
+                      retryUpstream: fallback.url,
+                      requestId,
+                    },
+                    'Retrying request on next healthy upstream after connect error',
+                  );
+                  fallback.proxy(exprReq, exprRes, () => {
+                    sendError(
+                      exprRes,
+                      502,
+                      'BAD_GATEWAY',
+                      `Upstream service "${targetDisplayName(route.target)}" failed`,
+                      requestId,
+                    );
+                  });
+                  return;
+                }
+              }
+            }
 
             logger.error(
               { err, target: route.target, upstream: targetUrl, requestId },
               'Upstream proxy error',
             );
             if (isTimeoutError(err)) {
-              sendError(res, 504, 'UPSTREAM_TIMEOUT', 'Upstream service timed out', requestId);
+              sendError(exprRes, 504, 'UPSTREAM_TIMEOUT', 'Upstream service timed out', requestId);
+              return;
+            }
+            if (isPreRequestConnectError(err)) {
+              sendError(
+                exprRes,
+                503,
+                'SERVICE_UNAVAILABLE',
+                `Upstream service "${targetDisplayName(route.target)}" is unavailable`,
+                requestId,
+              );
               return;
             }
             sendError(
-              res,
-              503,
-              'SERVICE_UNAVAILABLE',
-              `Upstream service "${targetDisplayName(route.target)}" is unavailable`,
+              exprRes,
+              502,
+              'BAD_GATEWAY',
+              `Upstream service "${targetDisplayName(route.target)}" returned an invalid response`,
               requestId,
             );
           },

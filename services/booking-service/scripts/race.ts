@@ -1,4 +1,10 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { uuidv7 } from 'uuidv7';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CACHE_PATH = path.resolve(__dirname, '../.race-users.json');
 
 function parseArg(name: string, fallback: string): string {
   const args = process.argv.slice(2);
@@ -13,30 +19,45 @@ function percentile(sorted: number[], p: number): number {
   return Math.round(sorted[idx]! * 10) / 10;
 }
 
-async function main() {
-  const gatewayUrl = parseArg(
-    'gateway',
-    process.env.GATEWAY_URL ?? 'http://localhost:8080',
-  ).replace(/\/+$/, '');
-  const n = Number(parseArg('n', '1000'));
-  const showId = parseArg('show', '');
-  const seat = parseArg('seat', 'E7').toUpperCase();
-  const concurrency = Number(parseArg('concurrency', String(n)));
+interface CachedPool {
+  gatewayUrl: string;
+  tokens: string[];
+}
 
-  if (!showId) {
-    console.error(
-      'Usage: pnpm --filter @cinebook/booking-service race --n 1000 --show <showId> --seat E7',
-    );
-    process.exit(1);
+function loadCachedTokens(gatewayUrl: string): string[] {
+  if (!fs.existsSync(CACHE_PATH)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8')) as CachedPool;
+    if (parsed.gatewayUrl === gatewayUrl && Array.isArray(parsed.tokens)) {
+      return parsed.tokens;
+    }
+  } catch {
+    // Ignore corrupt cache.
+  }
+  return [];
+}
+
+function saveCachedTokens(gatewayUrl: string, tokens: string[]): void {
+  fs.writeFileSync(CACHE_PATH, JSON.stringify({ gatewayUrl, tokens }), 'utf8');
+}
+
+async function ensureUserTokens(gatewayUrl: string, n: number): Promise<string[]> {
+  const cached = loadCachedTokens(gatewayUrl);
+  if (cached.length >= n) {
+    console.log(`Reusing ${n} cached user tokens from .race-users.json`);
+    return cached.slice(0, n);
   }
 
-  console.log(`Preparing ${n} users via ${gatewayUrl}/api/auth/signup ...`);
-  const tokens: string[] = [];
+  const needed = n - cached.length;
+  console.log(
+    `Creating ${needed} new users via ${gatewayUrl}/api/auth/signup (cached=${cached.length}, concurrency=20)...`,
+  );
+  const tokens = [...cached];
   const runTag = Date.now();
-  const signupBatchSize = 50;
+  const batchSize = 20;
 
-  for (let i = 0; i < n; i += signupBatchSize) {
-    const end = Math.min(n, i + signupBatchSize);
+  for (let i = 0; i < needed; i += batchSize) {
+    const end = Math.min(needed, i + batchSize);
     const batch = Array.from({ length: end - i }, async (_, offset) => {
       const idx = i + offset;
       const email = `race-${runTag}-${idx}@cinebook.dev`;
@@ -60,8 +81,30 @@ async function main() {
     tokens.push(...batchTokens);
   }
 
+  saveCachedTokens(gatewayUrl, tokens);
+  return tokens.slice(0, n);
+}
+
+async function main() {
+  const gatewayUrl = parseArg(
+    'gateway',
+    process.env.GATEWAY_URL ?? 'http://localhost:8080',
+  ).replace(/\/+$/, '');
+  const n = Number(parseArg('n', '1000'));
+  const showId = parseArg('show', '');
+  const seat = parseArg('seat', 'E7').toUpperCase();
+  const concurrency = Number(parseArg('concurrency', String(n)));
+
+  if (!showId) {
+    console.error(
+      'Usage: pnpm --filter @cinebook/booking-service race --n 1000 --show <showId> --seat E7',
+    );
+    process.exit(1);
+  }
+
+  const tokens = await ensureUserTokens(gatewayUrl, n);
   console.log(
-    `Firing ${n} concurrent holds for show=${showId} seat=${seat} (concurrency=${concurrency})...`,
+    `Firing ${n} concurrent holds through ${gatewayUrl} for show=${showId} seat=${seat} (concurrency=${concurrency})...`,
   );
 
   const latencies: number[] = [];

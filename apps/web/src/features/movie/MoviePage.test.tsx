@@ -10,6 +10,9 @@ import { getNextIstDays } from '@/lib/format';
 import MoviePage from './MoviePage';
 
 const MOVIE_ID = '01960d8a-7f5b-7000-8000-000000000001';
+const SHOW_PLENTY = '01960d8a-7f5b-7000-8000-000000000030';
+const SHOW_FAST = '01960d8a-7f5b-7000-8000-000000000031';
+const SHOW_SOLD = '01960d8a-7f5b-7000-8000-000000000032';
 const requestedDates: string[] = [];
 
 const server = setupServer(
@@ -49,16 +52,37 @@ const server = setupServer(
         },
         shows: [
           {
-            id: '01960d8a-7f5b-7000-8000-000000000030',
-            startsAt: '2026-12-21T10:30:00.000Z',
+            id: SHOW_PLENTY,
+            startsAt: '2026-12-21T04:30:00.000Z',
             format: '2D',
             language: 'Hindi',
+            screenName: 'Audi 1',
+          },
+          {
+            id: SHOW_FAST,
+            startsAt: '2026-12-21T08:00:00.000Z',
+            format: 'IMAX',
+            language: 'Hindi',
             screenName: 'Audi 2',
+          },
+          {
+            id: SHOW_SOLD,
+            startsAt: '2026-12-21T12:00:00.000Z',
+            format: '3D',
+            language: 'Hindi',
+            screenName: 'Audi 3',
           },
         ],
       },
     ]);
   }),
+  http.get('/api/availability', () =>
+    HttpResponse.json({
+      [SHOW_PLENTY]: { status: 'AVAILABLE', seatsLeft: 120 },
+      [SHOW_FAST]: { status: 'FILLING_FAST', seatsLeft: 18 },
+      [SHOW_SOLD]: { status: 'SOLD_OUT', seatsLeft: 0 },
+    }),
+  ),
 );
 
 describe('MoviePage', () => {
@@ -94,5 +118,33 @@ describe('MoviePage', () => {
       expect(router.state.location.search).toContain(`date=${tomorrow.date}`);
       expect(requestedDates).toContain(tomorrow.date);
     });
+  });
+
+  it('12. renders plenty, filling fast, and disabled sold-out availability states', async () => {
+    const router = createMemoryRouter([{ path: '/movies/:id', element: <MoviePage /> }], {
+      initialEntries: [`/movies/${MOVIE_ID}?city=bengaluru`],
+    });
+
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('Orion Luxe Cinemas')).toBeInTheDocument();
+    expect(screen.getByText('Plenty of seats')).toBeInTheDocument();
+    expect(screen.getByText('Filling fast')).toBeInTheDocument();
+    expect(screen.getByText('Sold out')).toBeInTheDocument();
+
+    expect(await screen.findByRole('link', { name: /Plenty of seats/i })).toHaveAttribute(
+      'href',
+      `/shows/${SHOW_PLENTY}/seats`,
+    );
+    expect(await screen.findByRole('link', { name: /Filling fast/i })).toHaveAttribute(
+      'href',
+      `/shows/${SHOW_FAST}/seats`,
+    );
+    const soldBtn = await screen.findByRole('button', { name: /Sold out/i });
+    expect(soldBtn).toBeDisabled();
   });
 });

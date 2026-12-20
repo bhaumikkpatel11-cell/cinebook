@@ -8,6 +8,7 @@ import {
 } from '@cinebook/contracts/booking';
 import { checkDb, type Pool } from '@cinebook/db';
 import {
+  conflict,
   createApp,
   requireAuth,
   trustInternal,
@@ -19,9 +20,10 @@ import type { Logger } from '@cinebook/logger';
 import { checkRedis, type RedisClient } from '@cinebook/redis';
 import type { Express, NextFunction, Request, RequestHandler, Response } from 'express';
 import { z } from 'zod';
+import { createSeatLockManager, type SeatLockManager } from './locks/seat-locks.js';
 import type { BookingMetrics } from './metrics/index.js';
 import { createIdempotencyMiddleware } from './middleware/idempotency.js';
-import type { BookingService } from './services/booking.service.js';
+import { normalizeAndSortSeats, type BookingService } from './services/booking.service.js';
 import type { BookingTransitions } from './services/transitions.js';
 
 const IdParams = z.object({ id: z.string().uuid() });
@@ -53,11 +55,26 @@ export interface CreateBookingAppOptions {
   bookingService: BookingService;
   transitions: BookingTransitions;
   metrics: BookingMetrics;
+  seatLocks?: SeatLockManager;
+  redisLockTimeoutMs?: number;
 }
 
 export function createBookingApp(options: CreateBookingAppOptions): Express {
-  const { logger, pool, redis, instanceId, internalToken, bookingService, transitions, metrics } =
-    options;
+  const {
+    logger,
+    pool,
+    redis,
+    instanceId,
+    internalToken,
+    bookingService,
+    transitions,
+    metrics,
+    seatLocks = createSeatLockManager({
+      redis,
+      logger,
+      timeoutMs: options.redisLockTimeoutMs ?? 200,
+    }),
+  } = options;
 
   return createApp({
     service: 'booking-service',
@@ -75,7 +92,27 @@ export function createBookingApp(options: CreateBookingAppOptions): Express {
 
       app.use(trustInternal(internalToken));
 
-      const idempotency = createIdempotencyMiddleware({ pool, metrics });
+      const idempotency = createIdempotencyMiddleware({
+        pool,
+        metrics,
+        preCheck: async (req) => {
+          const parsed = HoldRequest.safeParse(req.body);
+          if (!parsed.success) return;
+          const sorted = normalizeAndSortSeats(parsed.data.seats);
+          const check = await seatLocks.checkTaken(parsed.data.showId, sorted);
+          if (check.status === 'taken') {
+            metrics.inc('holds_conflict');
+            metrics.inc('redis_conflicts');
+            metrics.incConflictBucket();
+            throw conflict('SEAT_TAKEN', 'One or more selected seats are already taken', {
+              seats: check.seats,
+            });
+          }
+          if (check.status === 'bypassed') {
+            metrics.inc('redis_bypassed');
+          }
+        },
+      });
 
       // Public & optional-auth read APIs.
       app.get(

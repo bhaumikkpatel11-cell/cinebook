@@ -46,8 +46,13 @@ interface IdempotencyRow {
 export function createIdempotencyMiddleware(options: {
   pool: Pool;
   metrics: BookingMetrics;
+  /**
+   * Optional non-authoritative fast-path check run AFTER checking for an existing completed key
+   * and BEFORE inserting a new IN_PROGRESS row. Throwing here writes no idempotency row.
+   */
+  preCheck?: (req: Request) => Promise<void>;
 }): RequestHandler {
-  const { pool, metrics } = options;
+  const { pool, metrics, preCheck } = options;
 
   return async (req: Request, res: Response, next: NextFunction) => {
     const auth = res.locals.auth as AuthContext | undefined;
@@ -72,6 +77,44 @@ export function createIdempotencyMiddleware(options: {
       req.originalUrl.split('?')[0] ?? req.path,
       req.body,
     );
+
+    // Step 1 (when preCheck is configured): fast path rejects already-locked seats without
+    // creating an idempotency row or touching Postgres write transactions, while still replaying
+    // an existing COMPLETED key first.
+    if (preCheck) {
+      try {
+        const existingCheck = await pool.query<IdempotencyRow>(
+          `SELECT user_id, key, request_hash, status, response_code, response_body, locked_at
+           FROM idempotency_keys
+           WHERE user_id = $1 AND key = $2`,
+          [userId, key],
+        );
+        const row = existingCheck.rows[0];
+        if (row) {
+          if (row.request_hash !== requestHash) {
+            next(
+              unprocessable(
+                'IDEMPOTENCY_KEY_REUSED',
+                'Idempotency-Key was already used with a different request payload',
+              ),
+            );
+            return;
+          }
+          if (row.status === 'COMPLETED') {
+            metrics.inc('idem_replays');
+            res.setHeader('Idempotent-Replayed', 'true');
+            res.status(row.response_code ?? 200).json(row.response_body);
+            return;
+          }
+        } else {
+          // No existing key: run Redis pre-check before touching Postgres writes.
+          await preCheck(req);
+        }
+      } catch (err) {
+        next(err);
+        return;
+      }
+    }
 
     let acquired = false;
     try {

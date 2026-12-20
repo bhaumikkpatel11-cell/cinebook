@@ -397,17 +397,27 @@ describe('@cinebook/booking-service integration (3 replicas)', () => {
   });
 
   it('2. 1,000 concurrent holds on one seat across 3 instances (with Redis): exactly 1 x 201, 999 x 409', async () => {
+    const latencies: number[] = [];
     const t0 = performance.now();
     const results = await Promise.all(
-      Array.from({ length: 1000 }, () =>
-        apiReq(pickUrl(), 'POST', '/bookings/hold', {
+      Array.from({ length: 1000 }, async () => {
+        const rs = performance.now();
+        const r = await apiReq(pickUrl(), 'POST', '/bookings/hold', {
           userId: uuidv7(),
           idempotencyKey: uuidv7(),
           body: { showId: defaultShowId, seats: ['E7'] },
-        }),
-      ),
+        });
+        latencies.push(performance.now() - rs);
+        return r;
+      }),
     );
     const durationMs = Math.round(performance.now() - t0);
+    latencies.sort((a, b) => a - b);
+    const pct = (p: number) =>
+      Math.round(
+        latencies[Math.min(latencies.length - 1, Math.ceil((p / 100) * latencies.length) - 1)]! *
+          10,
+      ) / 10;
 
     const wins = results.filter((r) => r.status === 201);
     const conflicts = results.filter(
@@ -416,7 +426,7 @@ describe('@cinebook/booking-service integration (3 replicas)', () => {
     const others = results.filter((r) => r.status !== 201 && r.status !== 409);
 
     console.log(
-      `[Test 2] 1,000 holds (Redis UP): wins=${wins.length}, 409=${conflicts.length}, other=${others.length}, duration=${durationMs}ms, redis_conflicts=${metricCounts.redis_conflicts ?? 0}, db_conflicts=${metricCounts.db_conflicts ?? 0}`,
+      `[Test 2] 1,000 holds (Redis UP): wins=${wins.length}, 409=${conflicts.length}, other=${others.length}, duration=${durationMs}ms, p50=${pct(50)}ms, p95=${pct(95)}ms, p99=${pct(99)}ms, redis_conflicts=${metricCounts.redis_conflicts ?? 0}, db_conflicts=${metricCounts.db_conflicts ?? 0}`,
     );
 
     expect(wins).toHaveLength(1);
@@ -1054,22 +1064,103 @@ describe('@cinebook/booking-service integration (3 replicas)', () => {
     expect(walked).toEqual([...createdIds].reverse());
   });
 
+  it('20. Part 0.1 pre-check: rejects without idempotency row, allows reuse after release, and still replays completed key', async () => {
+    const winner = uuidv7();
+    const loser = uuidv7();
+    const winnerKey = uuidv7();
+    const loserKey = uuidv7();
+
+    const won = await apiReq(pickUrl(), 'POST', '/bookings/hold', {
+      userId: winner,
+      idempotencyKey: winnerKey,
+      body: { showId: defaultShowId, seats: ['D7'] },
+    });
+    expect(won.status).toBe(201);
+
+    // Loser hits Redis pre-check -> 409 SEAT_TAKEN with NO idempotency row written.
+    const rejected = await apiReq(pickUrl(), 'POST', '/bookings/hold', {
+      userId: loser,
+      idempotencyKey: loserKey,
+      body: { showId: defaultShowId, seats: ['D7'] },
+    });
+    expect(rejected.status).toBe(409);
+    expect(rejected.body.error.code).toBe('SEAT_TAKEN');
+
+    const idemRow = await sharedPool.query<{ count: string }>(
+      'SELECT COUNT(*)::text AS count FROM idempotency_keys WHERE user_id = $1 AND key = $2',
+      [loser, loserKey],
+    );
+    expect(Number(idemRow.rows[0]!.count)).toBe(0);
+
+    // Winner's completed key is still replayed even while D7 is locked.
+    const replayWinner = await apiReq(pickUrl(), 'POST', '/bookings/hold', {
+      userId: winner,
+      idempotencyKey: winnerKey,
+      body: { showId: defaultShowId, seats: ['D7'] },
+    });
+    expect(replayWinner.status).toBe(201);
+    expect(replayWinner.headers.get('idempotent-replayed')).toBe('true');
+    expect(replayWinner.body.booking.id).toBe(won.body.booking.id);
+
+    // Release D7 -> loser reusing the previously rejected key now succeeds with 201!
+    const rel = await apiReq(pickUrl(), 'DELETE', `/bookings/${won.body.booking.id}/hold`, {
+      userId: winner,
+    });
+    expect(rel.status).toBe(204);
+
+    const retryLoser = await apiReq(pickUrl(), 'POST', '/bookings/hold', {
+      userId: loser,
+      idempotencyKey: loserKey,
+      body: { showId: defaultShowId, seats: ['D7'] },
+    });
+    expect(retryLoser.status).toBe(201);
+
+    // Completed key replays even after someone else releases & re-holds D7.
+    await apiReq(pickUrl(), 'DELETE', `/bookings/${retryLoser.body.booking.id}/hold`, {
+      userId: loser,
+    });
+    const thirdUser = uuidv7();
+    await apiReq(pickUrl(), 'POST', '/bookings/hold', {
+      userId: thirdUser,
+      idempotencyKey: uuidv7(),
+      body: { showId: defaultShowId, seats: ['D7'] },
+    });
+    const replayAfterRelock = await apiReq(pickUrl(), 'POST', '/bookings/hold', {
+      userId: loser,
+      idempotencyKey: loserKey,
+      body: { showId: defaultShowId, seats: ['D7'] },
+    });
+    expect(replayAfterRelock.status).toBe(201);
+    expect(replayAfterRelock.headers.get('idempotent-replayed')).toBe('true');
+    expect(replayAfterRelock.body.booking.id).toBe(retryLoser.body.booking.id);
+  });
+
   it('3. 1,000 concurrent holds on one seat WITH REDIS STOPPED: still exactly 1 winner, redis_bypassed > 0', async () => {
     redisStopped = true;
     await redisContainer.stop();
     await new Promise((r) => setTimeout(r, 250));
 
+    const latencies: number[] = [];
     const t0 = performance.now();
     const results = await Promise.all(
-      Array.from({ length: 1000 }, () =>
-        apiReq(pickUrl(), 'POST', '/bookings/hold', {
+      Array.from({ length: 1000 }, async () => {
+        const rs = performance.now();
+        const r = await apiReq(pickUrl(), 'POST', '/bookings/hold', {
           userId: uuidv7(),
           idempotencyKey: uuidv7(),
           body: { showId: defaultShowId, seats: ['E9'] },
-        }),
-      ),
+        });
+        latencies.push(performance.now() - rs);
+        return r;
+      }),
     );
     const durationMs = Math.round(performance.now() - t0);
+    latencies.sort((a, b) => a - b);
+    const pct = (p: number) =>
+      Math.round(
+        latencies[Math.min(latencies.length - 1, Math.ceil((p / 100) * latencies.length) - 1)]! *
+          10,
+      ) / 10;
 
     const wins = results.filter((r) => r.status === 201);
     const conflicts = results.filter(
@@ -1078,7 +1169,7 @@ describe('@cinebook/booking-service integration (3 replicas)', () => {
     const others = results.filter((r) => r.status !== 201 && r.status !== 409);
 
     console.log(
-      `[Test 3] 1,000 holds (Redis STOPPED): wins=${wins.length}, 409=${conflicts.length}, other=${others.length}, duration=${durationMs}ms, redis_bypassed=${metricCounts.redis_bypassed ?? 0}, db_conflicts=${metricCounts.db_conflicts ?? 0}`,
+      `[Test 3] 1,000 holds (Redis STOPPED): wins=${wins.length}, 409=${conflicts.length}, other=${others.length}, duration=${durationMs}ms, p50=${pct(50)}ms, p95=${pct(95)}ms, p99=${pct(99)}ms, redis_bypassed=${metricCounts.redis_bypassed ?? 0}, db_conflicts=${metricCounts.db_conflicts ?? 0}`,
     );
 
     expect(wins).toHaveLength(1);

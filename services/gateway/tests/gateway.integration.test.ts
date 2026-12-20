@@ -333,25 +333,17 @@ describe('@cinebook/gateway integration', () => {
       expect(counts.get('fake-2')).toBe(10);
       expect(counts.get('fake-3')).toBe(10);
 
-      // Stop fake-2 and trip its per-upstream circuit breaker (threshold = 2).
+      // Stop fake-2: pre-request connect errors retry once on the next healthy upstream -> ZERO client errors!
       await new Promise<void>((resolve) => f2.server.close(() => resolve()));
-      let failedCount = 0;
-      for (let i = 0; i < 9; i++) {
-        const res = await request(lbApp).get('/api/lb/ping');
-        if (res.status >= 500) failedCount += 1;
-      }
-      expect(failedCount).toBe(2);
-
-      // Now fake-2's breaker is OPEN — all subsequent requests succeed on fake-1 and fake-3.
       const afterCounts = new Map<string, number>();
-      for (let i = 0; i < 20; i++) {
+      for (let i = 0; i < 30; i++) {
         const res = await request(lbApp).get('/api/lb/ping');
         expect(res.status).toBe(200);
         const servedBy = String(res.headers['x-served-by']);
         afterCounts.set(servedBy, (afterCounts.get(servedBy) ?? 0) + 1);
       }
-      expect(afterCounts.get('fake-1')).toBe(10);
-      expect(afterCounts.get('fake-3')).toBe(10);
+      expect(afterCounts.get('fake-1')).toBe(15);
+      expect(afterCounts.get('fake-3')).toBe(15);
       expect(afterCounts.get('fake-2') ?? 0).toBe(0);
     } finally {
       await Promise.all([

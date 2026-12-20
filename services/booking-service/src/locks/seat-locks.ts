@@ -1,6 +1,16 @@
 import type { Logger } from '@cinebook/logger';
 import { type RedisClient } from '@cinebook/redis';
 
+const CHECK_SEAT_LOCKS_LUA = `
+local taken = {}
+for i = 1, #KEYS do
+  if redis.call('EXISTS', KEYS[i]) == 1 then
+    taken[#taken + 1] = ARGV[i]
+  end
+end
+return taken
+`;
+
 const ACQUIRE_SEAT_LOCKS_LUA = `
 local taken = {}
 for i = 1, #KEYS do
@@ -49,10 +59,14 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T
   }
 }
 
+export type CheckTakenResult =
+  { status: 'free' } | { status: 'taken'; seats: string[] } | { status: 'bypassed' };
+
 export type AcquireLockResult =
   { status: 'acquired' } | { status: 'taken'; seats: string[] } | { status: 'bypassed' };
 
 export interface SeatLockManager {
+  checkTaken(showId: string, seatCodes: string[]): Promise<CheckTakenResult>;
   acquire(
     showId: string,
     seatCodes: string[],
@@ -69,8 +83,18 @@ export function createSeatLockManager(options: {
 }): SeatLockManager {
   const { redis, logger, timeoutMs } = options;
 
+  redis.defineCommand('cbCheckSeatLocks', { lua: CHECK_SEAT_LOCKS_LUA });
   redis.defineCommand('cbAcquireSeatLocks', { lua: ACQUIRE_SEAT_LOCKS_LUA });
   redis.defineCommand('cbReleaseSeatLocks', { lua: RELEASE_SEAT_LOCKS_LUA });
+
+  const callCheck = (keys: string[], args: string[]): Promise<string[]> => {
+    const fn = (
+      redis as unknown as {
+        cbCheckSeatLocks: (numKeys: number, ...rest: string[]) => Promise<string[]>;
+      }
+    ).cbCheckSeatLocks;
+    return fn.call(redis, keys.length, ...keys, ...args);
+  };
 
   const callAcquire = (keys: string[], args: string[]): Promise<string[]> => {
     const fn = (
@@ -91,6 +115,21 @@ export function createSeatLockManager(options: {
   };
 
   return {
+    async checkTaken(showId, seatCodes) {
+      if (seatCodes.length === 0) return { status: 'free' };
+      const keys = seatCodes.map((code) => seatLockKey(showId, code));
+      try {
+        const taken = await withTimeout(callCheck(keys, seatCodes), timeoutMs);
+        if (Array.isArray(taken) && taken.length > 0) {
+          return { status: 'taken', seats: taken.map(String) };
+        }
+        return { status: 'free' };
+      } catch (err) {
+        logger.warn({ err, showId, seats: seatCodes }, 'Redis seat pre-check bypassed');
+        return { status: 'bypassed' };
+      }
+    },
+
     async acquire(showId, seatCodes, bookingId, ttlMs) {
       if (seatCodes.length === 0) return { status: 'acquired' };
       const keys = seatCodes.map((code) => seatLockKey(showId, code));

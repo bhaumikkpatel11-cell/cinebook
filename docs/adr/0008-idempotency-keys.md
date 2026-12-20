@@ -34,3 +34,17 @@ We implement a Postgres-backed `idempotency_keys` table keyed by `(user_id, key)
 
 - **Pros:** Survives replica restarts and process crashes; works uniformly across all 3 stateless booking replicas without sticky sessions; strictly distinguishes retries from key reuse.
 - **Cons:** Adds one tiny claim transaction and one update/delete per hold request — negligible compared to double-booking risk.
+
+## Phase 06 Update — Pre-Check Before Idempotency Claim
+
+To avoid queuing stampeding hold requests on Postgres write claims when seats are already locked, the idempotency middleware now accepts an optional `preCheck` hook. The request evaluation order is strictly:
+
+1. **Existing-key point lookup (`SELECT` on `(user_id, key)`):** if a `COMPLETED` row exists, validate `request_hash` (`422` on mismatch) and replay the stored response with `Idempotent-Replayed: true`, even if the seats are now held by another user.
+2. **Non-authoritative `preCheck` (read-only Redis Lua `EXISTS`):** if any requested seat is locked in Redis, return `409 SEAT_TAKEN` immediately without writing any `idempotency_keys` row or touching a DB hold transaction.
+3. **Atomic claim transaction (`INSERT ... ON CONFLICT DO NOTHING`):** only requests passing both checks acquire an `IN_PROGRESS` row and enter the business handler.
+
+### Correctness trade-offs
+
+- Because a pre-check rejection performs no state mutation and stores no row, a client reusing that same `Idempotency-Key` after the seats are released is safely allowed to create a new hold (`201`).
+- The single read-only point lookup in step 1 preserves replay semantics across replicas without creating write contention on `idempotency_keys`.
+- Measured in-process `booking-service` Test 2/3 results are recorded in ADR 0006.

@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import { Availability } from '@cinebook/contracts/booking';
 import { MovieDetail, TheaterShows } from '@cinebook/contracts/catalog';
 import { useQuery } from '@tanstack/react-query';
 import { Play, Star } from 'lucide-react';
@@ -24,7 +25,16 @@ const TheaterShowsResponse = z.array(TheaterShows);
 export const movieKeys = {
   detail: (id: string) => ['movie', id] as const,
   shows: (id: string, city: string, date: string) => ['movie-shows', id, city, date] as const,
+  availability: (ids: string[]) => ['availability', ids.join(',')] as const,
 };
+
+function chunkIds(ids: string[], size = 50): string[][] {
+  const chunks: string[][] = [];
+  for (let i = 0; i < ids.length; i += size) {
+    chunks.push(ids.slice(i, i + size));
+  }
+  return chunks;
+}
 
 export default function MoviePage() {
   const { id = '' } = useParams();
@@ -50,6 +60,37 @@ export default function MoviePage() {
         `/movies/${id}/shows?city=${encodeURIComponent(activeCity)}&date=${encodeURIComponent(selectedDate)}`,
         { schema: TheaterShowsResponse, signal },
       ),
+  });
+
+  const allShowIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const group of showsQuery.data ?? []) {
+      for (const slot of group.shows) ids.push(slot.id);
+    }
+    return ids.sort();
+  }, [showsQuery.data]);
+
+  const availabilityQuery = useQuery({
+    queryKey: movieKeys.availability(allShowIds),
+    enabled: allShowIds.length > 0,
+    refetchInterval: 30_000,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const merged: Availability = {};
+      const batches = chunkIds(allShowIds, 50);
+      const responses = await Promise.all(
+        batches.map((batch) =>
+          apiFetch(`/availability?showIds=${encodeURIComponent(batch.join(','))}`, {
+            schema: Availability,
+            signal,
+          }),
+        ),
+      );
+      for (const resp of responses) {
+        Object.assign(merged, resp);
+      }
+      return merged;
+    },
   });
 
   const selectDate = (date: string) => {
@@ -187,13 +228,26 @@ export default function MoviePage() {
           })}
         </div>
 
-        {/* Single-state legend until booking availability arrives in Phase 5 */}
-        <div className="flex items-center gap-2 text-xs text-muted">
-          <span
-            className="inline-block h-3 w-3 rounded-full border-2 border-green"
-            aria-hidden="true"
-          />
-          <span>Plenty of seats</span>
+        {/* 3-state availability legend */}
+        <div className="flex flex-wrap items-center gap-5 text-xs text-muted">
+          <span className="inline-flex items-center gap-2">
+            <span
+              className="inline-block h-3 w-3 rounded-full border-2 border-green"
+              aria-hidden="true"
+            />
+            <span>Plenty of seats</span>
+          </span>
+          <span className="inline-flex items-center gap-2">
+            <span className="inline-block h-3 w-3 rounded-full bg-amber" aria-hidden="true" />
+            <span>Filling fast</span>
+          </span>
+          <span className="inline-flex items-center gap-2">
+            <span
+              className="inline-block h-3 w-3 rounded-full border border-line-strong bg-surface-2"
+              aria-hidden="true"
+            />
+            <span>Sold out</span>
+          </span>
         </div>
 
         {/* Theater list */}
@@ -231,20 +285,59 @@ export default function MoviePage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2.5">
-                  {group.shows.map((slot) => (
-                    <Link
-                      key={slot.id}
-                      to={`/shows/${slot.id}/seats`}
-                      className="inline-flex min-h-[54px] min-w-[116px] flex-col items-center justify-center rounded-[14px] border border-green/70 bg-bg px-3.5 py-2 text-center transition hover:bg-green/10"
-                    >
-                      <span className="text-xs font-bold text-text">
-                        {formatShowTimeIst(slot.startsAt)}
-                      </span>
-                      <span className="whitespace-nowrap font-mono text-[10px] text-muted">
-                        {slot.format} · {slot.screenName}
-                      </span>
-                    </Link>
-                  ))}
+                  {group.shows.map((slot) => {
+                    const avail = availabilityQuery.data?.[slot.id];
+                    const status = avail?.status ?? 'AVAILABLE';
+                    const timeLabel = formatShowTimeIst(slot.startsAt);
+                    const subLabel = `${slot.format} · ${slot.screenName}`;
+
+                    if (status === 'SOLD_OUT') {
+                      return (
+                        <button
+                          key={slot.id}
+                          type="button"
+                          disabled
+                          aria-label={`${timeLabel} ${subLabel} — Sold out`}
+                          className="inline-flex min-h-[54px] min-w-[116px] cursor-not-allowed flex-col items-center justify-center rounded-[14px] border border-line bg-surface-2 px-3.5 py-2 text-center opacity-70"
+                        >
+                          <span className="text-xs font-bold text-muted">{timeLabel}</span>
+                          <span className="whitespace-nowrap font-mono text-[10px] text-muted">
+                            {subLabel}
+                          </span>
+                        </button>
+                      );
+                    }
+
+                    if (status === 'FILLING_FAST') {
+                      return (
+                        <Link
+                          key={slot.id}
+                          to={`/shows/${slot.id}/seats`}
+                          aria-label={`${timeLabel} ${subLabel} — Filling fast`}
+                          className="inline-flex min-h-[54px] min-w-[116px] flex-col items-center justify-center rounded-[14px] border border-transparent bg-amber px-3.5 py-2 text-center text-[#0b0c0e] transition hover:brightness-95"
+                        >
+                          <span className="text-xs font-bold text-[#0b0c0e]">{timeLabel}</span>
+                          <span className="whitespace-nowrap font-mono text-[10px] text-[#0b0c0e]/80">
+                            {subLabel}
+                          </span>
+                        </Link>
+                      );
+                    }
+
+                    return (
+                      <Link
+                        key={slot.id}
+                        to={`/shows/${slot.id}/seats`}
+                        aria-label={`${timeLabel} ${subLabel} — Plenty of seats`}
+                        className="inline-flex min-h-[54px] min-w-[116px] flex-col items-center justify-center rounded-[14px] border border-green/70 bg-bg px-3.5 py-2 text-center transition hover:bg-green/10"
+                      >
+                        <span className="text-xs font-bold text-text">{timeLabel}</span>
+                        <span className="whitespace-nowrap font-mono text-[10px] text-muted">
+                          {subLabel}
+                        </span>
+                      </Link>
+                    );
+                  })}
                 </div>
               </Card>
             ))}
