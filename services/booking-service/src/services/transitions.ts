@@ -66,7 +66,8 @@ export function createBookingTransitions(options: {
 
   return {
     async confirm(bookingId, paymentId) {
-      return withTransaction(pool, async (client) => {
+      let toRelease: { showId: string; seats: string[] } | null = null;
+      const outcome = await withTransaction<TransitionOutcome>(pool, async (client) => {
         const res = await client.query<LockedBookingRow & { not_expired: boolean }>(
           `SELECT id, user_id, show_id, show_starts_at, status, total_paise, expires_at, payment_id, version,
                   (expires_at > now()) AS not_expired
@@ -94,13 +95,42 @@ export function createBookingTransitions(options: {
           return { outcome: 'LATE' as const, status: row.status };
         }
 
-        if (row.status !== 'PENDING' || !row.not_expired) {
+        if (row.status === 'PENDING' && !row.not_expired) {
+          const seats = await lockSeatCodes(client, bookingId);
+          await client.query('UPDATE booking_seats SET active = false WHERE booking_id = $1', [
+            bookingId,
+          ]);
+          await client.query(
+            `UPDATE bookings
+             SET status = 'EXPIRED', close_reason = 'HOLD_EXPIRED', version = version + 1, updated_at = now()
+             WHERE id = $1 AND status = 'PENDING'`,
+            [bookingId],
+          );
+          await insertOutboxEvent(client, 'booking.expired', bookingId, {
+            bookingId,
+            showId: row.show_id,
+            userId: row.user_id,
+            seats,
+            reason: 'HOLD_EXPIRED',
+          });
           await insertOutboxEvent(client, 'booking.late_payment', bookingId, {
             bookingId,
             paymentId,
             showId: row.show_id,
             userId: row.user_id,
-            reason: row.status === 'PENDING' ? 'HOLD_EXPIRED' : `BOOKING_${row.status}`,
+            reason: 'HOLD_EXPIRED',
+          });
+          toRelease = { showId: row.show_id, seats };
+          return { outcome: 'LATE' as const, status: 'EXPIRED' as const };
+        }
+
+        if (row.status !== 'PENDING') {
+          await insertOutboxEvent(client, 'booking.late_payment', bookingId, {
+            bookingId,
+            paymentId,
+            showId: row.show_id,
+            userId: row.user_id,
+            reason: `BOOKING_${row.status}`,
           });
           return { outcome: 'LATE' as const, status: row.status };
         }
@@ -123,6 +153,15 @@ export function createBookingTransitions(options: {
 
         return { outcome: 'CONFIRMED' as const };
       });
+
+      if (toRelease) {
+        await seatLocks.release(
+          (toRelease as { showId: string; seats: string[] }).showId,
+          (toRelease as { showId: string; seats: string[] }).seats,
+          bookingId,
+        );
+      }
+      return outcome;
     },
 
     async fail(bookingId, reason) {

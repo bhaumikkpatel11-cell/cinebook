@@ -874,7 +874,49 @@ describe('@cinebook/booking-service integration (3 replicas)', () => {
       internal: true,
       body: { paymentId: uuidv7() },
     });
-    expect(late.body).toEqual({ outcome: 'LATE', status: 'PENDING' });
+    expect(late.body).toEqual({ outcome: 'LATE', status: 'EXPIRED' });
+  });
+
+  it('21. Part 0.1: late confirm on expired PENDING booking expires booking, frees seats, and emits expired + late_payment', async () => {
+    const held = await apiReq(pickUrl(), 'POST', '/bookings/hold', {
+      userId: uuidv7(),
+      idempotencyKey: uuidv7(),
+      body: { showId: defaultShowId, seats: ['D8'] },
+    });
+    expect(held.status).toBe(201);
+    const bookingId = held.body.booking.id as string;
+
+    // Force hold past expiry while still PENDING.
+    await sharedPool.query(
+      `UPDATE bookings SET expires_at = now() - interval '5 seconds' WHERE id = $1`,
+      [bookingId],
+    );
+
+    const latePaymentId = uuidv7();
+    const res = await apiReq(pickUrl(), 'POST', `/internal/bookings/${bookingId}/confirm`, {
+      internal: true,
+      body: { paymentId: latePaymentId },
+    });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ outcome: 'LATE', status: 'EXPIRED' });
+
+    const bRow = await sharedPool.query<{ status: string; close_reason: string }>(
+      'SELECT status, close_reason FROM bookings WHERE id = $1',
+      [bookingId],
+    );
+    expect(bRow.rows[0]).toEqual({ status: 'EXPIRED', close_reason: 'HOLD_EXPIRED' });
+
+    const sRow = await sharedPool.query<{ active: boolean }>(
+      'SELECT active FROM booking_seats WHERE booking_id = $1',
+      [bookingId],
+    );
+    expect(sRow.rows[0]?.active).toBe(false);
+
+    const outbox = await sharedPool.query<{ type: string }>(
+      `SELECT type FROM outbox WHERE aggregate_id = $1 AND type IN ('booking.expired', 'booking.late_payment') ORDER BY type ASC`,
+      [bookingId],
+    );
+    expect(outbox.rows.map((r) => r.type)).toEqual(['booking.expired', 'booking.late_payment']);
   });
 
   it('15. cancel: >2h before show -> CANCELLED + booking.cancelled; inside window -> 409 CANCEL_WINDOW_CLOSED', async () => {

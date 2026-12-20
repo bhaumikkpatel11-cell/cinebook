@@ -493,25 +493,22 @@ describe('Phase 07 full payment + booking + notification saga (Testcontainers)',
     expect(sentEmails.filter((m) => m.subject.includes('Your CineBook ticket'))).toHaveLength(1);
   });
 
-  it('4. late payment: expired hold + slow payment -> booking.late_payment -> auto REFUNDED + refund email', async () => {
+  it('4. late payment: expired hold + slow payment -> EXPIRED + booking.late_payment -> auto REFUNDED + refund email', async () => {
     holdTtlSecRef.value = 2;
     const bookingId = await holdSeats(['A5']);
     const payRes = await createPayment(bookingId, 'slow');
     expect(payRes.status).toBe(201);
     const paymentId = payRes.body.payment.id as string;
 
-    await new Promise((r) => setTimeout(r, 2300));
-    await request(bookingSrv.url)
-      .post(`/internal/bookings/${bookingId}/expire`)
-      .set('x-internal-token', INTERNAL_TOKEN);
-    expect(await getBookingStatus(bookingId)).toBe('EXPIRED');
-
+    // Do NOT call /expire manually: transitions.confirm must expire the booking itself (Part 0.1).
     await waitFor(async () => (await getPaymentStatus(paymentId)) === 'REFUNDED', 15_000);
+    await waitFor(async () => (await getBookingStatus(bookingId)) === 'EXPIRED', 5_000);
     await waitFor(
       async () => sentEmails.some((m) => m.subject.includes('Refund processed')),
       10_000,
     );
     expect(await getBookingStatus(bookingId)).toBe('EXPIRED');
+    expect(await getPaymentStatus(paymentId)).toBe('REFUNDED');
   });
 
   it('5. idempotent create: same key 10x -> 1 payment; different key -> 409 PAYMENT_EXISTS', async () => {

@@ -74,8 +74,35 @@ const SeatCell = memo(function SeatCell({
     <Seat code={code} pricePaise={pricePaise} state={state} onToggle={handleToggle} />
   );
 
+  const inner = (
+    /* Keep inner button out of sequential tab order so roving tabindex lives on gridcell */
+    <div className="pointer-events-auto [&>button]:pointer-events-auto" tabIndex={-1}>
+      {seatNode}
+    </div>
+  );
+
+  // Mount Motion only while shaking on a 409 conflict (keeps 216+ idle gridcells lightweight).
+  if (shaking) {
+    return (
+      <motion.div
+        ref={handleRef}
+        data-seat-cell={code}
+        role="gridcell"
+        tabIndex={tabIndex}
+        aria-label={`Seat ${code}, ${formatRupees(pricePaise)}, ${state}`}
+        onFocus={() => onFocusCode(code)}
+        onKeyDown={(e) => onKeyDownCell(code, e.key, e)}
+        animate={{ x: [0, -5, 5, -4, 4, 0] }}
+        transition={{ duration: 0.3, ease: 'easeInOut' }}
+        className={wrapperClass}
+      >
+        {inner}
+      </motion.div>
+    );
+  }
+
   return (
-    <motion.div
+    <div
       ref={handleRef}
       data-seat-cell={code}
       role="gridcell"
@@ -83,15 +110,10 @@ const SeatCell = memo(function SeatCell({
       aria-label={`Seat ${code}, ${formatRupees(pricePaise)}, ${state}`}
       onFocus={() => onFocusCode(code)}
       onKeyDown={(e) => onKeyDownCell(code, e.key, e)}
-      animate={shaking ? { x: [0, -5, 5, -4, 4, 0] } : { x: 0 }}
-      transition={shaking ? { duration: 0.3, ease: 'easeInOut' } : { duration: 0.1 }}
       className={wrapperClass}
     >
-      {/* Keep inner button out of sequential tab order so roving tabindex lives on gridcell */}
-      <div className="pointer-events-auto [&>button]:pointer-events-auto" tabIndex={-1}>
-        {seatNode}
-      </div>
-    </motion.div>
+      {inner}
+    </div>
   );
 });
 

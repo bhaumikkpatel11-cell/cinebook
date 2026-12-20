@@ -278,11 +278,11 @@ export default function SeatSelectionPage() {
   const show = showQuery.data;
 
   return (
-    <div className="min-h-screen px-4 py-5 sm:px-8">
+    <main className="min-h-screen px-4 py-5 sm:px-8">
       <div className="mx-auto flex max-w-[1280px] flex-col gap-6">
-        {/* Header matching docs/design/Seat selection · dark.png (no fake live badge) */}
-        <header className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5">
+        {/* Header matching docs/design/Seat selection · dark.png (single row even at 390px) */}
+        <header className="flex flex-nowrap items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
             <Link
               to={`/movies/${show.movie.id}?city=${encodeURIComponent(show.theater.citySlug)}`}
               aria-label={`Back to ${show.movie.title}`}
@@ -290,18 +290,20 @@ export default function SeatSelectionPage() {
             >
               <ArrowLeft className="h-4 w-4" aria-hidden="true" />
             </Link>
-            <div>
-              <DotHeading as="h1" className="text-2xl sm:text-3xl">
+            <div className="min-w-0 flex-1">
+              <DotHeading as="h1" className="truncate text-xl sm:text-3xl">
                 {show.movie.title}
               </DotHeading>
-              <p className="mt-0.5 text-xs text-muted sm:text-sm">
+              <p className="mt-0.5 truncate text-xs text-muted sm:text-sm">
                 {show.theater.name} · {show.screen.name} · {formatShowDateIst(show.startsAt)} ·{' '}
                 {formatShowTimeIst(show.startsAt)}
               </p>
             </div>
           </div>
 
-          <ThemeToggle />
+          <div className="shrink-0">
+            <ThemeToggle />
+          </div>
         </header>
 
         {/* Main 2-column layout */}
@@ -320,7 +322,7 @@ export default function SeatSelectionPage() {
           <aside className="lg:sticky lg:top-6">
             {isExpired ? (
               <Card radius="lg" className="flex flex-col gap-4 p-6">
-                <DotHeading as="h2" className="text-2xl text-red">
+                <DotHeading as="h2" tone="red" className="text-2xl">
                   YOUR HOLD EXPIRED
                 </DotHeading>
                 <p className="text-sm text-muted">Those seats are back on sale.</p>
@@ -442,6 +444,6 @@ export default function SeatSelectionPage() {
           </aside>
         </div>
       </div>
-    </div>
+    </main>
   );
 }

@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { JELLY_KEYFRAMES, JELLY_TRANSITION } from '../motion';
 import { formatRupees } from '@/lib/format';
@@ -11,7 +12,33 @@ export interface SeatProps {
   onToggle?: (code: string) => void;
 }
 
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || !window.matchMedia) return false;
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 export function Seat({ code, pricePaise, state, onToggle }: SeatProps) {
+  const prevStateRef = useRef<SeatState>(state);
+  const [animatingJelly, setAnimatingJelly] = useState(false);
+
+  useEffect(() => {
+    const prev = prevStateRef.current;
+    prevStateRef.current = state;
+
+    if (prev !== 'selected' && state === 'selected' && !prefersReducedMotion()) {
+      setAnimatingJelly(true);
+      const timer = window.setTimeout(() => {
+        setAnimatingJelly(false);
+      }, 600);
+      return () => window.clearTimeout(timer);
+    }
+
+    if (state !== 'selected') {
+      setAnimatingJelly(false);
+    }
+    return undefined;
+  }, [state]);
+
   if (state === 'blocked') {
     return (
       <span
@@ -41,25 +68,47 @@ export function Seat({ code, pricePaise, state, onToggle }: SeatProps) {
     sold: 'cb-seat-sold cursor-not-allowed',
   };
 
+  const buttonClass = [
+    'inline-flex h-[28px] w-[30px] items-center justify-center rounded-[11px_11px_8px_8px]',
+    'font-mono text-[10px] leading-none transition-colors cursor-pointer select-none',
+    classByState[state],
+  ].join(' ');
+
+  const content = state === 'selected' ? number : state === 'sold' ? '×' : '';
+  const handleClick = () => {
+    if (!disabled) onToggle?.(code);
+  };
+
+  // Mount Motion ONLY while the jelly transition plays to avoid 216+ idle Motion instances on initial load.
+  if (animatingJelly) {
+    return (
+      <motion.button
+        type="button"
+        data-motion-active="true"
+        disabled={disabled}
+        aria-label={label}
+        aria-pressed={state === 'selected'}
+        onClick={handleClick}
+        animate={JELLY_KEYFRAMES}
+        transition={JELLY_TRANSITION}
+        className={buttonClass}
+      >
+        {content}
+      </motion.button>
+    );
+  }
+
   return (
-    <motion.button
+    <button
       type="button"
       disabled={disabled}
       aria-label={label}
       aria-pressed={state === 'selected'}
-      onClick={() => {
-        if (!disabled) onToggle?.(code);
-      }}
-      animate={state === 'selected' ? JELLY_KEYFRAMES : { scaleX: 1, scaleY: 1 }}
-      transition={state === 'selected' ? JELLY_TRANSITION : { duration: 0.15 }}
-      className={[
-        'inline-flex h-[28px] w-[30px] items-center justify-center rounded-[11px_11px_8px_8px]',
-        'font-mono text-[10px] leading-none transition-colors cursor-pointer select-none',
-        classByState[state],
-      ].join(' ')}
+      onClick={handleClick}
+      className={buttonClass}
     >
-      {state === 'selected' ? number : state === 'sold' ? '×' : ''}
-    </motion.button>
+      {content}
+    </button>
   );
 }
 

@@ -10,6 +10,7 @@ export interface TicketRenderInput {
   seats: string[];
   totalPaise: number;
   userName: string;
+  ticketUrl?: string;
 }
 
 export function formatRupees(paise: number): string {
@@ -201,6 +202,15 @@ export function renderTicketEmailHtml(input: TicketRenderInput): string {
           <p style="margin:8px 0 0 0;font-size:12px;color:#A1A7AE;">
             Your PDF ticket is attached to this email.
           </p>
+          ${
+            input.ticketUrl
+              ? `<div style="margin-top:18px;">
+            <a href="${escapeHtml(input.ticketUrl)}" style="display:inline-block;padding:11px 22px;border-radius:999px;background-color:#3DDC84;color:#04170B;font-size:13px;font-weight:700;text-decoration:none;">
+              View your ticket
+            </a>
+          </div>`
+              : ''
+          }
         </td>
       </tr>
     </table>

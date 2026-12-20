@@ -5,25 +5,21 @@ ENV PATH="$PNPM_HOME:$PATH"
 RUN corepack enable && corepack prepare pnpm@9.15.9 --activate
 WORKDIR /app
 
+FROM base AS prune
+RUN --mount=type=cache,id=npm-cache,target=/root/.npm npm install -g turbo@2.11.17
+COPY . .
+RUN turbo prune @cinebook/catalog-service --docker
+
 FROM base AS deps
-COPY pnpm-lock.yaml pnpm-workspace.yaml package.json turbo.json tsconfig.base.json ./
-COPY packages/config/package.json ./packages/config/
-COPY packages/contracts/package.json ./packages/contracts/
-COPY packages/db/package.json ./packages/db/
-COPY packages/http/package.json ./packages/http/
-COPY packages/logger/package.json ./packages/logger/
-COPY packages/redis/package.json ./packages/redis/
-COPY packages/testing/package.json ./packages/testing/
-COPY services/auth-service/package.json ./services/auth-service/
-COPY services/gateway/package.json ./services/gateway/
-COPY services/catalog-service/package.json ./services/catalog-service/
+COPY --from=prune /app/out/json/ .
+COPY --from=prune /app/out/pnpm-lock.yaml ./pnpm-lock.yaml
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
-    pnpm install --frozen-lockfile --store-dir /pnpm/store --filter @cinebook/catalog-service...
+    pnpm install --frozen-lockfile --store-dir /pnpm/store
 
 FROM deps AS build
-COPY packages ./packages
-COPY services/catalog-service ./services/catalog-service
-RUN pnpm --filter @cinebook/catalog-service... build
+COPY --from=prune /app/out/full/ .
+COPY tsconfig.base.json ./tsconfig.base.json
+RUN ./node_modules/.bin/turbo run build --filter=@cinebook/catalog-service
 RUN pnpm deploy --filter @cinebook/catalog-service --prod /out
 
 FROM node:24-alpine AS runtime

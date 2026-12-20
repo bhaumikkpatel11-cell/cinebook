@@ -104,10 +104,11 @@ services:
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev-internal-token-change-me}
       AUTH_URL: http://auth-service:4001
       CATALOG_URL: http://catalog-service:4002
-      BOOKING_URL: http://booking-1:4003
+      BOOKING_URL: http://booking-1:4003,http://booking-2:4003,http://booking-3:4003
       SMTP_HOST: mailpit
       SMTP_PORT: '1025'
       MAIL_FROM: ${MAIL_FROM:-tickets@cinebook.dev}
+      WEB_URL: ${WEB_URL:-http://localhost:3000}
       EVENTS_ENABLED: 'true'
     depends_on:
       postgres:
@@ -140,6 +141,9 @@ services:
   gateway:
     environment:
       SERVICE_PAYMENT_URL: http://payment-service:4004
+      SERVICE_NOTIFICATION_URL: http://notification-service:4006
     depends_on:
       payment-service:
+        condition: service_healthy
+      notification-service:
         condition: service_healthy

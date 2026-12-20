@@ -34,4 +34,18 @@ describe('Seat', () => {
     expect(onToggle).toHaveBeenCalledTimes(1);
     expect(onToggle).toHaveBeenCalledWith('F7');
   });
+
+  it('13. does not mount Motion for idle seats and only mounts it while transitioning to selected', () => {
+    const { rerender, container } = render(<Seat code="A1" pricePaise={20000} state="available" />);
+    expect(container.querySelector('[data-motion-active]')).toBeNull();
+
+    rerender(<Seat code="A1" pricePaise={20000} state="held" />);
+    expect(container.querySelector('[data-motion-active]')).toBeNull();
+
+    rerender(<Seat code="A1" pricePaise={20000} state="sold" />);
+    expect(container.querySelector('[data-motion-active]')).toBeNull();
+
+    rerender(<Seat code="A1" pricePaise={20000} state="selected" />);
+    expect(container.querySelector('[data-motion-active="true"]')).toBeInTheDocument();
+  });
 });
