@@ -1,5 +1,7 @@
+import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Button, Card, DotHeading, Skeleton } from '@/design/components';
+import { DotBarChart } from '@/design/components/DotBarChart';
 import { apiFetch } from '@/lib/api/client';
 import { formatShowTimeIst } from '@/lib/format';
 import {
@@ -13,63 +15,6 @@ import {
   formatCompactRupees,
   getTodayIstDateInput,
 } from './types';
-
-function ConflictDotChart({
-  data,
-  maxDots = 12,
-}: {
-  data: Array<{ label: string; value: number }>;
-  maxDots?: number;
-}) {
-  const maxVal = Math.max(1, ...data.map((d) => d.value));
-  const summary = data.map((d) => `${d.label}: ${d.value}`).join(', ');
-  return (
-    <div
-      role="img"
-      aria-label={`Seat lock conflicts per minute over the last 32 minutes. ${summary}`}
-      className="grid w-full items-end gap-1 pb-1"
-      style={{ gridTemplateColumns: `repeat(${Math.max(1, data.length)}, minmax(0, 1fr))` }}
-    >
-      {data.map((datum, colIdx) => {
-        const activeCount =
-          datum.value > 0 ? Math.max(1, Math.round((datum.value / maxVal) * maxDots)) : 0;
-        const showLabel =
-          colIdx === 0 || colIdx === data.length - 1 || colIdx % 4 === 0 || datum.value === maxVal;
-        return (
-          <div
-            key={`${datum.label}-${colIdx}`}
-            title={`${datum.label}: ${datum.value} conflicts`}
-            className="flex min-w-0 flex-col items-center gap-1.5"
-          >
-            <div className="flex w-full flex-col-reverse items-center gap-[3px]">
-              {Array.from({ length: maxDots }, (_, idx) => {
-                const active = idx < activeCount;
-                const level = (idx + 1) / maxDots;
-                const color = !active
-                  ? 'var(--cb-surface-2)'
-                  : level > 0.78
-                    ? 'var(--cb-red)'
-                    : level > 0.45
-                      ? 'var(--cb-amber)'
-                      : 'var(--cb-cyan)';
-                return (
-                  <span
-                    key={idx}
-                    className="h-2.5 w-full max-w-3.5 rounded-full"
-                    style={{ backgroundColor: color }}
-                  />
-                );
-              })}
-            </div>
-            <span className="h-3.5 font-mono text-[10px] leading-none text-muted">
-              {showLabel ? datum.label : ''}
-            </span>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
 
 function OccupancyDots({ sold, capacity }: { sold: number; capacity: number }) {
   const pct = capacity > 0 ? Math.min(100, Math.round((sold / capacity) * 100)) : 0;
@@ -137,16 +82,38 @@ export function OverviewSection({ onNewShow }: { onNewShow: () => void }) {
       apiFetch('/admin/system/streams', { schema: AdminStreamsSchema, signal }),
   });
 
+  const [showAllUpcoming, setShowAllUpcoming] = useState(false);
+  const [showEarlier, setShowEarlier] = useState(false);
+
   const showsQuery = useQuery({
     queryKey: ['admin', 'shows-today', todayIst],
     refetchInterval: 10_000,
     refetchIntervalInBackground: false,
     queryFn: ({ signal }) =>
-      apiFetch(`/admin/shows?date=${todayIst}&limit=20`, { schema: AdminShowsListSchema, signal }),
+      apiFetch(`/admin/shows?date=${todayIst}&limit=100`, { schema: AdminShowsListSchema, signal }),
   });
 
-  const todayShows = showsQuery.data?.items ?? [];
-  const showIds = todayShows.map((s) => s.id);
+  const { upcomingShows, earlierShows, allTodayShows } = useMemo(() => {
+    const items = [...(showsQuery.data?.items ?? [])].sort(
+      (a, b) => new Date(a.startsAt).getTime() - new Date(b.startsAt).getTime(),
+    );
+    const now = Date.now();
+    const upcoming: typeof items = [];
+    const earlier: typeof items = [];
+    for (const show of items) {
+      if (new Date(show.startsAt).getTime() >= now) {
+        upcoming.push(show);
+      } else {
+        earlier.push(show);
+      }
+    }
+    return { upcomingShows: upcoming, earlierShows: earlier, allTodayShows: items };
+  }, [showsQuery.data?.items]);
+
+  const visibleUpcoming = showAllUpcoming ? upcomingShows : upcomingShows.slice(0, 20);
+  const effectiveShowEarlier =
+    showEarlier || (upcomingShows.length === 0 && earlierShows.length > 0);
+  const showIds = allTodayShows.map((s) => s.id);
 
   const showStatsQuery = useQuery({
     queryKey: ['admin', 'shows-stats', showIds.join(',')],
@@ -196,8 +163,8 @@ export function OverviewSection({ onNewShow }: { onNewShow: () => void }) {
 
       {/* 4 KPI tiles */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Card radius="md" className="p-5">
-          <div className="text-xs text-muted">Bookings today</div>
+        <Card radius="md" className="min-h-[124px] p-5">
+          <div className="text-xs text-muted">Holds created today</div>
           <div className="font-dot mt-2 text-4xl font-black text-text">
             {bookingStatsQuery.data
               ? bookingStatsQuery.data.bookingsToday.toLocaleString('en-IN')
@@ -205,12 +172,12 @@ export function OverviewSection({ onNewShow }: { onNewShow: () => void }) {
           </div>
           <div className="mt-1.5 text-xs text-green">
             {bookingStatsQuery.data
-              ? `${bookingStatsQuery.data.ticketsToday} tickets confirmed`
+              ? `${bookingStatsQuery.data.ticketsToday} confirmed`
               : 'Loading…'}
           </div>
         </Card>
 
-        <Card radius="md" className="p-5">
+        <Card radius="md" className="min-h-[124px] p-5">
           <div className="text-xs text-muted">Revenue today</div>
           <div className="font-dot mt-2 text-4xl font-black text-text">
             {paymentStatsQuery.data
@@ -224,7 +191,7 @@ export function OverviewSection({ onNewShow }: { onNewShow: () => void }) {
           </div>
         </Card>
 
-        <Card radius="md" className="p-5">
+        <Card radius="md" className="min-h-[124px] p-5">
           <div className="text-xs text-muted">Active seat holds</div>
           <div className="font-dot mt-2 text-4xl font-black text-text">
             {bookingStatsQuery.data ? bookingStatsQuery.data.activeHolds : '—'}
@@ -232,7 +199,7 @@ export function OverviewSection({ onNewShow }: { onNewShow: () => void }) {
           <div className="mt-1.5 text-xs text-muted">5 min TTL each</div>
         </Card>
 
-        <Card radius="md" className="p-5">
+        <Card radius="md" className="min-h-[124px] p-5">
           <div className="text-xs text-muted">Event stream lag</div>
           <div className="font-dot mt-2 text-4xl font-black text-text">
             {streamsQuery.data ? `${maxLag}` : '—'}
@@ -248,7 +215,7 @@ export function OverviewSection({ onNewShow }: { onNewShow: () => void }) {
 
       {/* Middle row: Conflict DotBarChart + Services */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.8fr)_minmax(0,1fr)]">
-        <Card radius="md" className="flex min-w-0 flex-col gap-4 p-5">
+        <Card radius="md" className="flex min-h-[256px] min-w-0 flex-col gap-4 p-5">
           <div className="flex items-baseline justify-between gap-2">
             <h2 className="text-sm font-semibold text-text">Seat lock conflicts per minute</h2>
             <span className="font-mono text-xs text-muted">
@@ -256,16 +223,20 @@ export function OverviewSection({ onNewShow }: { onNewShow: () => void }) {
             </span>
           </div>
           {conflictsQuery.isLoading ? (
-            <Skeleton className="h-[180px] w-full" />
+            <Skeleton className="h-[171px] w-full" />
           ) : (
-            <ConflictDotChart data={conflictChartData} maxDots={12} />
+            <DotBarChart
+              data={conflictChartData}
+              maxDots={12}
+              ariaLabel="Seat lock conflicts per minute over the last 32 minutes"
+            />
           )}
         </Card>
 
-        <Card radius="md" className="flex min-w-0 flex-col gap-3 p-5">
+        <Card radius="md" className="flex min-h-[256px] min-w-0 flex-col gap-3 p-5">
           <h2 className="text-sm font-semibold text-text">Services</h2>
           {healthQuery.isLoading ? (
-            <Skeleton className="h-[180px] w-full" />
+            <Skeleton className="h-[171px] w-full" />
           ) : (
             <ul className="flex flex-col gap-2.5 text-xs">
               {serviceEntries.map(([name, info]) => {
@@ -302,8 +273,23 @@ export function OverviewSection({ onNewShow }: { onNewShow: () => void }) {
       </div>
 
       {/* Today's shows table */}
-      <Card radius="md" className="min-w-0 p-5">
-        <h2 className="mb-4 text-sm font-semibold text-text">Today&apos;s shows</h2>
+      <Card radius="md" className="min-h-[260px] min-w-0 p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-sm font-semibold text-text">Today&apos;s shows</h2>
+          {earlierShows.length > 0 && upcomingShows.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setShowEarlier((v) => !v)}
+              className="min-h-9 cursor-pointer rounded-full border border-line bg-surface-2/60 px-3.5 text-xs font-medium text-muted transition hover:text-text"
+            >
+              {showEarlier ? 'Hide earlier today' : `Earlier today (${earlierShows.length})`}
+            </button>
+          ) : earlierShows.length > 0 ? (
+            <span className="font-mono text-xs text-muted">
+              Earlier today ({earlierShows.length})
+            </span>
+          ) : null}
+        </div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[680px] border-collapse text-left text-xs">
             <thead>
@@ -317,40 +303,80 @@ export function OverviewSection({ onNewShow }: { onNewShow: () => void }) {
               </tr>
             </thead>
             <tbody>
-              {todayShows.length === 0 ? (
+              {visibleUpcoming.length === 0 &&
+              (!effectiveShowEarlier || earlierShows.length === 0) ? (
                 <tr>
                   <td colSpan={6} className="py-8 text-center text-muted">
                     {showsQuery.isLoading ? 'Loading shows…' : 'No shows scheduled today.'}
                   </td>
                 </tr>
               ) : (
-                todayShows.map((show) => {
-                  const st = showStatsQuery.data?.[show.id] ?? {
-                    sold: 0,
-                    held: 0,
-                    revenuePaise: 0,
-                  };
-                  return (
-                    <tr key={show.id} className="border-b border-line/60 last:border-b-0">
-                      <td className="py-3 pr-4 font-semibold text-text">{show.movieTitle}</td>
-                      <td className="py-3 pr-4 text-muted">
-                        {show.theaterName} · {show.screenName}
-                      </td>
-                      <td className="py-3 pr-4 text-muted">{formatShowTimeIst(show.startsAt)}</td>
-                      <td className="py-3 pr-4">
-                        <OccupancyDots sold={st.sold} capacity={show.screenCapacity} />
-                      </td>
-                      <td className="py-3 pr-4 font-mono text-text">{st.held}</td>
-                      <td className="py-3 text-right font-mono font-semibold text-text">
-                        {formatCompactRupees(st.revenuePaise)}
-                      </td>
-                    </tr>
-                  );
-                })
+                <>
+                  {visibleUpcoming.map((show) => {
+                    const st = showStatsQuery.data?.[show.id] ?? {
+                      sold: 0,
+                      held: 0,
+                      revenuePaise: 0,
+                    };
+                    return (
+                      <tr key={show.id} className="border-b border-line/60 last:border-b-0">
+                        <td className="py-3 pr-4 font-semibold text-text">{show.movieTitle}</td>
+                        <td className="py-3 pr-4 text-muted">
+                          {show.theaterName} · {show.screenName}
+                        </td>
+                        <td className="py-3 pr-4 text-muted">{formatShowTimeIst(show.startsAt)}</td>
+                        <td className="py-3 pr-4">
+                          <OccupancyDots sold={st.sold} capacity={show.screenCapacity} />
+                        </td>
+                        <td className="py-3 pr-4 font-mono text-text">{st.held}</td>
+                        <td className="py-3 text-right font-mono font-semibold text-text">
+                          {formatCompactRupees(st.revenuePaise)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {effectiveShowEarlier
+                    ? earlierShows.map((show) => {
+                        const st = showStatsQuery.data?.[show.id] ?? {
+                          sold: 0,
+                          held: 0,
+                          revenuePaise: 0,
+                        };
+                        return (
+                          <tr
+                            key={show.id}
+                            className="border-b border-line/60 opacity-70 last:border-b-0"
+                          >
+                            <td className="py-3 pr-4 font-semibold text-text">{show.movieTitle}</td>
+                            <td className="py-3 pr-4 text-muted">
+                              {show.theaterName} · {show.screenName}
+                            </td>
+                            <td className="py-3 pr-4 text-muted">
+                              {formatShowTimeIst(show.startsAt)}
+                            </td>
+                            <td className="py-3 pr-4">
+                              <OccupancyDots sold={st.sold} capacity={show.screenCapacity} />
+                            </td>
+                            <td className="py-3 pr-4 font-mono text-text">{st.held}</td>
+                            <td className="py-3 text-right font-mono font-semibold text-text">
+                              {formatCompactRupees(st.revenuePaise)}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    : null}
+                </>
               )}
             </tbody>
           </table>
         </div>
+        {upcomingShows.length > 20 ? (
+          <div className="mt-4 flex justify-center">
+            <Button variant="outline" size="md" onClick={() => setShowAllUpcoming((prev) => !prev)}>
+              {showAllUpcoming ? 'Show fewer' : `Show all (${upcomingShows.length})`}
+            </Button>
+          </div>
+        ) : null}
       </Card>
     </div>
   );

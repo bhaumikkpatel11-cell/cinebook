@@ -379,7 +379,8 @@ Sign in / Create account · Admin dashboard · System demo. Footer must show:
 | 8 | Checkout, ticket & bookings UI | checkout page, payment outcomes, QR ticket, my bookings, cancel |
 | 9 | Realtime + workers | Socket.IO live seats, expiry worker, reconciliation worker |
 | 10 | Admin + demo | admin dashboard, stats, system demo race |
-| 11 | Prove & ship | k6 + chaos tests, Playwright smoke, Oracle deploy, README, ADRs |
+| 11 | Prove & document | k6 load tests, chaos tests + invariant checker, Playwright E2E, CI, perf polish, README |
+| 12 | Deploy | Oracle Cloud VM (Singapore), Caddy HTTPS, CI/CD, backups, live demo link |
 
 ---
 

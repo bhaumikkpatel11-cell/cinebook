@@ -1,0 +1,33 @@
+{
+  "totalSeats": 639,
+  "seatsErr": 0,
+  "totalHolds": 639,
+  "holds201": 117,
+  "holds409": 1,
+  "holdsErr": 521,
+  "holdErrorRatePct": 81.53,
+  "holdP50Ms": 16,
+  "holdP95Ms": 64,
+  "totalPays": 117,
+  "pays201": 60,
+  "pays502": 0,
+  "paysErr": 57,
+  "payP50Ms": 27,
+  "payP95Ms": 845,
+  "confirmed": 60,
+  "byStatus": {
+    "hold:201": 117,
+    "pay:201": 60,
+    "hold:503": 2,
+    "hold:409": 1,
+    "pay:429": 57,
+    "hold:429": 519
+  },
+  "errorSamples": [
+    "hold:503",
+    "hold:503",
+    "pay:429",
+    "pay:429",
+    "pay:429"
+  ]
+}
